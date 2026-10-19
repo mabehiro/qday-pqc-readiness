@@ -1,0 +1,24 @@
+# Post-quantum exposure — Q-Day Bank (fictional)
+
+{{ pqi_stamp }}. Scanner `{{ inventory_hostname }}` (`{{ ((pqi_host | default({})).openssl | default('openssl ?')).split()[:2] | join(' ') }}`),
+offering `X25519MLKEM768` (`0x11ec`) in every probe.
+
+| # | Endpoint | Service | Data | Keep | Key exchange | Status | Basis |
+|---|---|---|---|---|---|---|---|
+{% for r in pqi_ranked %}
+| {{ loop.index }} | `{{ r.endpoint }}` | {{ r.service }} | {{ r.data }} | {{ (r.years ~ ' y') if r.years | int > 0 else '—' }} | {{ r.kex }} | **{{ r.status }}** | {{ r.basis }} |
+{% endfor %}
+
+- **HARVESTABLE**: classical key exchange today. A recording made now stays readable to its holder
+  once a cryptographically relevant quantum computer exists. Scope is key exchange, not signatures.
+- **Keep** is how long the data must stay secret. It is an input set by the data owner
+  (`qday_data_profile`), not a measurement.
+{% if pqi_ranked | selectattr('status', 'eq', 'CAPTURE FAILED') | list %}
+- **CAPTURE FAILED**: the probe ran but captured no packets, so the row is not a result. Re-run
+  before using this report as evidence.
+{% endif %}
+- **Basis.** Server rows come from one probe handshake each; the named pcap is in this directory.
+  Client rows come from the host's crypto policy (the `Groups` line), which is configuration, not
+  a capture.
+- A scanner's own crypto stack bounds what it can observe. This one offered hybrid ML-KEM on every
+  handshake; the role fails if it doesn't.

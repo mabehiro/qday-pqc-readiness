@@ -1,0 +1,4 @@
+rank,endpoint,service,data,keep_years,key_exchange,status,basis
+{% for r in pqi_ranked %}
+{{ [loop.index, r.endpoint, r.service, r.data, r.years, r.kex, r.status, r.basis] | map('string') | map('regex_replace', '"', '""') | map('regex_replace', '^(.*)$', '"\\1"') | join(',') }}
+{% endfor %}

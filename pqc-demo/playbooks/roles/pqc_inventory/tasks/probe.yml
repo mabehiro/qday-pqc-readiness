@@ -1,0 +1,69 @@
+---
+# On the scanner: probe every endpoint once, offering hybrid PQ, and record what the server selects.
+# The probe changes nothing on the target: it is one TLS handshake, like any client's.
+
+# One directory per run, named to the second, so a second run can't overwrite the first and leave
+# its pcaps beside a report they don't belong to.
+- name: Name this run's report directory on the control node
+  ansible.builtin.set_fact:
+    pqi_run_dir: "{{ pqi_local_report_dir }}/discovery-{{ now(utc=true, fmt='%Y-%m-%d-%H%M%SZ') }}"
+
+- name: Check that it doesn't exist yet
+  ansible.builtin.stat:
+    path: "{{ pqi_run_dir }}"
+  register: pqi_run_dir_stat
+  delegate_to: localhost
+  become: false
+
+- name: Refuse to overwrite an earlier run
+  ansible.builtin.assert:
+    that: not pqi_run_dir_stat.stat.exists
+    fail_msg: "{{ pqi_run_dir }} already exists. Re-run; never mix two runs in one directory."
+    quiet: true
+
+- name: Collect every endpoint to probe
+  ansible.builtin.set_fact:
+    pqi_probe_list: >-
+      {{ (groups['qday_targets'] | map('extract', hostvars, 'pqi_endpoints_local') | select('defined')
+          | flatten(levels=1) | list)
+         + (pqi_extra_endpoints | selectattr('connect') | list) }}
+
+- name: Probe from a scanner that offers hybrid PQ
+  ansible.builtin.script:
+    cmd: >-
+      tls-probe.sh {{ item.host }}-{{ item.port }} {{ item.connect }} {{ item.port }}
+      {{ item.sni }} {{ pqi_report_dir }}/probes {{ pqi_probe_timeout }}
+  loop: "{{ pqi_probe_list }}"
+  loop_control:
+    label: "{{ item.host }}:{{ item.port }}"
+  register: pqi_probe_raw
+  changed_when: false
+
+- name: Parse the probes
+  ansible.builtin.set_fact:
+    pqi_probes: >-
+      {{ pqi_probe_raw.results | map(attribute='item')
+         | zip(pqi_probe_raw.results | map(attribute='stdout_lines') | map('last') | map('from_json'))
+         | map('combine') | list }}
+
+# If the scanner itself can't offer ML-KEM, every server looks classical and the table is a lie.
+# This is the caveat in the README (macOS LibreSSL is the classic case), enforced.
+- name: Assert the scanner offered X25519MLKEM768 on every handshake it made
+  ansible.builtin.assert:
+    that: pqi_probes | selectattr('ch') | rejectattr('ch', 'search', '0x11ec') | list | length == 0
+    fail_msg: >-
+      The scanner's ClientHello did not offer 0x11ec on
+      {{ pqi_probes | selectattr('ch') | rejectattr('ch', 'search', '0x11ec') | map(attribute='host') | list }}.
+      A scanner that can't offer hybrid PQ reports every server as classical. Use a RHEL 10.1+ scanner
+      on its stock DEFAULT policy.
+    quiet: true
+
+- name: Bring the probe pcaps back to the control node
+  ansible.builtin.fetch:
+    src: "{{ item.pcap }}"
+    dest: "{{ pqi_run_dir }}/"
+    flat: true
+  loop: "{{ pqi_probes | selectattr('pcap') | list }}"
+  loop_control:
+    label: "{{ item.host }}:{{ item.port }}"
+  when: pqi_fetch_pcaps | bool

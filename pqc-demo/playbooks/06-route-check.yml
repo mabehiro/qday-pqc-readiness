@@ -1,0 +1,42 @@
+---
+# Does the OpenShift ingress already negotiate hybrid post-quantum key exchange? One real
+# transaction to the bank's route from qday-modern-a, captured and decoded with b8-check.sh.
+#
+#   ansible-playbook playbooks/06-route-check.yml
+#
+# qday-modern-a is RHEL 10.2, whose stock DEFAULT policy offers X25519MLKEM768 (0x11ec). Nothing is
+# configured on the cluster: if the ServerHello selects 4588, the ingress chose hybrid key exchange
+# by itself. That is the "most of the estate was already there" point, and its evidence is the
+# decode, not this play's verdict. Needs 00-bootstrap.yml (the route name in /etc/hosts, tshark)
+# and the route from rhdp/setup.sh bank-app.
+
+- name: Route check — hybrid key exchange on the cluster's ingress
+  hosts: scanner
+  become: true
+  become_flags: "-H -S -n -i"     # a root login shell: the capture scripts' proven path
+  gather_facts: false
+  vars:
+    rc_route: "{{ qbank_route_host }}"
+  tasks:
+    - name: Put b8-check.sh in /tmp
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../scripts/b8-check.sh"
+        dest: /tmp/b8-check.sh
+        mode: "0755"
+
+    - name: One transaction to the route, captured and decoded
+      ansible.builtin.command: bash /tmp/b8-check.sh {{ rc_route }}
+      register: rc_check
+      changed_when: false
+
+    - name: Show it
+      ansible.builtin.debug:
+        var: rc_check.stdout_lines
+
+    - name: The bank answered, and the ServerHello selected X25519MLKEM768 (4588)
+      ansible.builtin.assert:
+        that:
+          - rc_check.stdout is search('"status":\s*"accepted"')
+          - rc_check.stdout is search('ServerHello selected X25519MLKEM768 .4588.')
+        fail_msg: "Not hybrid, or no answer. Keep the output and find out why; don't change the ingress to make it pass."
+        success_msg: "The ingress selected X25519MLKEM768 with nothing configured on the cluster."

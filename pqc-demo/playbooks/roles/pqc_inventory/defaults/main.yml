@@ -1,0 +1,39 @@
+---
+# pqc_inventory — defaults. Site knowledge (what data each endpoint carries, and for how long it
+# stays sensitive) belongs in group_vars as qday_data_profile, not here.
+
+# where each host keeps its probe pcaps (on the scanner)
+pqi_report_dir: "{{ qday_report_dir | default('/var/log/qday-scan') }}"
+# where the ranked report lands on the control node
+pqi_local_report_dir: "{{ playbook_dir }}/../reports"
+# bring the probe pcaps back next to the report: they are the evidence behind each row
+pqi_fetch_pcaps: true
+
+# SSH is not TLS; its key exchange is out of scope (see README, known gaps)
+pqi_skip_ports: [22]
+pqi_probe_timeout: 10
+
+# endpoints no inventory host lists by itself, such as the OpenShift route and API
+pqi_extra_endpoints: "{{ qday_extra_endpoints | default([]) }}"
+# "<host>:<port>" or "<host>:client" -> { service, data, years }
+pqi_data_profile: "{{ qday_data_profile | default({}) }}"
+
+# ServerHello group codes, as tshark prints them (decimal)
+pqi_pq_groups: ['512', '513', '514', '4587', '4588', '4589']
+pqi_group_names:
+  '23': secp256r1
+  '24': secp384r1
+  '25': secp521r1
+  '29': x25519
+  '30': x448
+  '256': ffdhe2048
+  '257': ffdhe3072
+  '258': ffdhe4096
+  '259': ffdhe6144
+  '260': ffdhe8192
+  '512': MLKEM512
+  '513': MLKEM768
+  '514': MLKEM1024
+  '4587': SecP256r1MLKEM768
+  '4588': X25519MLKEM768
+  '4589': SecP384r1MLKEM1024

@@ -1,0 +1,71 @@
+---
+# The legacy client to OpenShift: what does the ingress select when qday-legacy-a (RHEL 9.8) calls
+# the bank's route? One real transaction, captured and decoded with b8-check.sh on qday-legacy-a.
+#
+#   ansible-playbook playbooks/07-route-check-client.yml     # once before 40-remediate.yml, once after
+#
+# 06-route-check.yml proves the ingress selects 4588 for a RHEL 10.2 client. This one measures the
+# RHEL 9.8 client, because a server can only pick from the groups the client offers. It RECORDS the
+# group and asserts only that the bank answered: the result is the evidence, whichever it is. The
+# decode is the proof, not this play's summary line.
+#
+# b8-check.sh captures every tcp/443 packet on the host, so the bank's transaction timer pauses for
+# the few seconds of the check and is started again afterwards, even if the check fails. The tap
+# mirrors qday-legacy-b only: this connection never reaches the tap or the archive.
+# Needs 00-bootstrap.yml (the route name in /etc/hosts, tshark) and the route from rhdp/setup.sh bank-app.
+
+- name: Route check — the legacy client to the cluster's ingress
+  hosts: clients
+  become: true
+  become_flags: "-H -S -n -i"     # a root login shell: the capture scripts' proven path
+  gather_facts: false
+  vars:
+    rc_route: "{{ qbank_route_host }}"
+  tasks:
+    - name: Put b8-check.sh in /tmp
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../scripts/b8-check.sh"
+        dest: /tmp/b8-check.sh
+        mode: "0755"
+
+    - name: Is the bank's transaction timer running?
+      ansible.builtin.command: systemctl is-active qbank-txn.timer
+      register: rc_timer
+      changed_when: false
+      failed_when: false
+
+    - name: One transaction to the route, captured and decoded
+      block:
+        - name: Pause the bank's transactions (only this one may be on the wire)
+          ansible.builtin.systemd:
+            name: "{{ item }}"
+            state: stopped
+          loop: [qbank-txn.timer, qbank-txn.service]
+          when: rc_timer.stdout == 'active'
+
+        - name: Run b8-check.sh against the route
+          ansible.builtin.command: bash /tmp/b8-check.sh {{ rc_route }}
+          register: rc_check
+          changed_when: false
+      always:
+        - name: Start the bank's transactions again
+          ansible.builtin.systemd:
+            name: qbank-txn.timer
+            state: started
+          when: rc_timer.stdout == 'active'
+
+    - name: Show it
+      ansible.builtin.debug:
+        var: rc_check.stdout_lines
+
+    - name: The bank answered through the ingress
+      ansible.builtin.assert:
+        that:
+          - rc_check.stdout is search('"status":\s*"accepted"')
+          - rc_check.stdout is search('ServerHello selected')
+        fail_msg: "No answer, or no ServerHello. Keep the output and find out why."
+        quiet: true
+
+    - name: What the ingress selected for this client
+      ansible.builtin.debug:
+        msg: "{{ rc_check.stdout_lines | select('search', '^ServerHello selected') | first }}"

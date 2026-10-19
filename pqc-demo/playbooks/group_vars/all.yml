@@ -1,0 +1,30 @@
+qday_demo_domain: qday.lab
+qday_ca_dir: /etc/pki/qday-demo
+qday_report_dir: /var/log/qday-scan
+qday_policy_baseline: "DEFAULT:NO-PQ"
+qday_policy_target: "DEFAULT"
+qday_policy_strict: "FUTURE"
+
+# The fictional bank workload (20-bank-workload.yml)
+qbank_display_name: "Q-Day Bank (fictional)"
+qbank_server: qday-legacy-b
+qbank_txn_interval: 5s
+qbank_route_host: qbank.apps.sno-a.qday.lab
+
+# Discovery (30-discover.yml, role pqc_inventory)
+# Endpoints no inventory host lists by itself. Film-safe names only: the SNI is cleartext and lands
+# in every probe pcap (RULE 0). The API goes by IP, passed at run time so it stays out of the repo:
+#   -e qday_sno_a_api_ip=<ip>      (the entry is skipped while it is empty)
+qday_extra_endpoints:
+  - { host: sno-a, port: 443, connect: "{{ qbank_route_host }}", sni: "{{ qbank_route_host }}" }
+  - { host: sno-a, port: 6443, connect: "{{ qday_sno_a_api_ip | default('') }}", sni: "api.sno-a.{{ qday_demo_domain }}" }
+
+# What each endpoint carries and how long it must stay secret. Illustrative inputs for the
+# fictional bank, set the way a data owner would; the ranking is only as good as these.
+qday_data_profile:
+  "qday-legacy-b:443":    { service: "Settlement backend (RHEL 9)", data: "interbank settlement", years: 25 }
+  "qday-legacy-a:client": { service: "Payment gateway (RHEL 9)", data: "payment instructions", years: 25 }
+  "qday-modern-a:443":    { service: "Customer portal (RHEL 10)", data: "balances, sessions", years: 7 }
+  "sno-a:443":            { service: "Payments API (OpenShift)", data: "payment requests", years: 10 }
+  "sno-a:6443":           { service: "Cluster API (OpenShift)", data: "secrets, config", years: 5 }
+  "qday-modern-a:9090":   { service: "Admin console (RHEL 10)", data: "admin sessions", years: 5 }

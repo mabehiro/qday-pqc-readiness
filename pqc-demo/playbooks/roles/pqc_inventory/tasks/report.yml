@@ -1,0 +1,103 @@
+---
+# On the scanner, after probe.yml: turn probes and policy facts into one ranked table.
+#
+# Ranking: HARVESTABLE rows first, longest-lived data first. Traffic that is classical today and must
+# stay secret for 25 years is the worst exposure; the same traffic with a 1-year shelf life barely
+# matters. The shelf lives are inputs (qday_data_profile), stated as such in the report.
+
+- name: Start the table
+  ansible.builtin.set_fact:
+    pqi_rows: []
+
+- name: Rank each server endpoint (basis — the handshake on the wire)
+  ansible.builtin.set_fact:
+    pqi_rows: "{{ pqi_rows + [row] }}"
+  loop: "{{ pqi_probes }}"
+  loop_control:
+    label: "{{ item.host }}:{{ item.port }}"
+  vars:
+    sh: "{{ item.sh | string }}"
+    status: >-
+      {{ 'CAPTURE FAILED' if item.note is match('capture failed')
+         else 'UNREACHED' if item.tcp | default('') != 'accepted'
+         else 'NOT TLS' if not item.sh
+         else 'POST-QUANTUM' if sh in pqi_pq_groups
+         else 'HARVESTABLE' }}
+    profile: "{{ pqi_data_profile[item.host ~ ':' ~ item.port] | default({}) }}"
+    years: "{{ profile.years | default(0) | int }}"
+    row:
+      endpoint: "{{ item.host }}:{{ item.port }}"
+      service: "{{ profile.service | default(item.proc | default('?')) }}"
+      data: "{{ profile.data | default('unclassified') }}"
+      years: "{{ years }}"
+      kex: "{{ (pqi_group_names[sh] | default('group ' ~ sh)) ~ ' (' ~ sh ~ ')' if item.sh else '-' }}"
+      status: "{{ status }}"
+      basis: "{{ 'probe: ' ~ item.pcap | basename if item.pcap else 'probe: ' ~ item.note }}"
+      key: "{{ '%d%03d' | format({'HARVESTABLE': 0, 'POST-QUANTUM': 1, 'NOT TLS': 2, 'UNREACHED': 3, 'CAPTURE FAILED': 4}[status], 999 - (years | int)) }}"
+
+# A client's outbound handshakes are classical whatever the server offers, if its own policy has no
+# ML-KEM (verified on the wire: a RHEL 9.8 client to a RHEL 10.2 server selects 29). The basis here
+# is config, and the report says so; the wire proof is a handshake decode (scripts/b8-check.sh).
+- name: Note a client with no discovery facts
+  ansible.builtin.debug:
+    msg: >-
+      {{ item }} has no pqi_host fact. The first play only sets that on qday_targets.
+      No client row was added for this host.
+  loop: "{{ groups['clients'] | default([]) }}"
+  when: "'pqi_host' not in hostvars[item]"
+
+- name: Rank each client (basis — its crypto policy)
+  ansible.builtin.set_fact:
+    pqi_rows: "{{ pqi_rows + [row] }}"
+  loop: "{{ groups['clients'] | default([]) }}"
+  when: "'pqi_host' in hostvars[item]"
+  vars:
+    h: "{{ hostvars[item]['pqi_host'] }}"
+    status: "{{ 'POST-QUANTUM' if h.hybrid | bool else 'HARVESTABLE' }}"
+    profile: "{{ pqi_data_profile[item ~ ':client'] | default({}) }}"
+    years: "{{ profile.years | default(0) | int }}"
+    row:
+      endpoint: "{{ item }} (client)"
+      service: "{{ profile.service | default('outbound TLS client') }}"
+      data: "{{ profile.data | default('unclassified') }}"
+      years: "{{ years }}"
+      kex: "{{ 'offers ML-KEM' if h.hybrid | bool else 'classical only' }}"
+      status: "{{ status }}"
+      basis: "policy: {{ h.policy }}, Groups line"
+      key: "{{ '%d%03d' | format(0 if status == 'HARVESTABLE' else 1, 999 - (years | int)) }}"
+
+- name: Sort
+  ansible.builtin.set_fact:
+    pqi_ranked: "{{ pqi_rows | sort(attribute='key') }}"
+    pqi_stamp: "{{ now(utc=true, fmt='%Y-%m-%d %H:%M UTC') }}"
+
+- name: Say which rows prove nothing
+  ansible.builtin.debug:
+    msg: >-
+      {{ pqi_rows | selectattr('status', 'eq', 'CAPTURE FAILED') | map(attribute='endpoint') | list }}:
+      the probe ran but its capture holds no packets, so these rows are not results. Fix the capture
+      (try -e "pqi_become_flags='-H -S -n -i'") and re-run; don't keep this report as evidence.
+  when: pqi_rows | selectattr('status', 'eq', 'CAPTURE FAILED') | list | length > 0
+
+- name: The ranked table
+  ansible.builtin.debug:
+    msg: "{{ lookup('ansible.builtin.template', 'discovery.txt.j2') }}"
+
+- name: Create the report directory on the control node
+  ansible.builtin.file:
+    path: "{{ pqi_run_dir }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+- name: Write the report files on the control node
+  ansible.builtin.template:
+    src: "discovery.{{ item }}.j2"
+    dest: "{{ pqi_run_dir }}/discovery.{{ item }}"
+    mode: "0644"
+  loop: [txt, md, csv]
+  delegate_to: localhost
+  become: false
+  run_once: true

@@ -1,0 +1,107 @@
+---
+# The tap: turn the AWS traffic mirror into a capture interface, then prove the tap sees the bank.
+#
+#   ansible-playbook playbooks/05-tap.yml -e qday_mirror_vni=<VNI of the mirror session>
+#
+# AWS VPC Traffic Mirroring delivers a copy of qday-legacy-b's traffic to the tap wrapped in VXLAN
+# (UDP 4789). A kernel VXLAN interface, qday-mirror, unwraps it, so captures on qday-mirror see the
+# original packets with the hosts' own addresses, and the capture scripts run unchanged:
+#
+#   bash /tmp/b9-tap-check.sh qday-mirror        # does the tap see the bank? (this play runs it)
+#   bash /tmp/b9-capture.sh 30 qday-mirror       # the "before" archive
+#
+# The interface comes from a systemd unit, so it is back after every stop/start. Run 00-bootstrap.yml
+# and 20-bank-workload.yml first: the check needs /etc/hosts, tshark and the bank's transactions.
+
+- name: Tap — decapsulate the traffic mirror onto qday-mirror
+  hosts: capture
+  become: true
+  vars:
+    tap_if: qday-mirror
+    tap_vni: "{{ qday_mirror_vni | default('') }}"
+    tap_nic: "{{ ansible_facts['default_ipv4']['interface'] }}"
+  handlers:
+    - name: Restart the mirror interface
+      ansible.builtin.systemd_service:
+        name: qday-mirror.service
+        state: restarted
+        daemon_reload: true
+
+  tasks:
+    - name: Check the mirror session's VNI was given
+      ansible.builtin.assert:
+        that: tap_vni | string is match('^[0-9]+$')
+        fail_msg: "qday_mirror_vni is required: the VirtualNetworkId of the mirror session (rhdp/setup.sh tap looks it up)"
+        quiet: true
+
+    - name: Install the unit that creates the VXLAN interface at boot
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/qday-mirror.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Q-Day: unwrap the VPC traffic mirror (VXLAN, UDP 4789) onto {{ tap_if }}
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStartPre=-/usr/sbin/ip link del {{ tap_if }}
+          ExecStart=/usr/sbin/ip link add {{ tap_if }} type vxlan id {{ tap_vni }} dstport 4789 dev {{ tap_nic }} nolearning
+          ExecStart=/usr/sbin/ip link set {{ tap_if }} up
+          ExecStop=/usr/sbin/ip link del {{ tap_if }}
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart the mirror interface
+
+    - name: Enable it
+      ansible.builtin.systemd_service:
+        name: qday-mirror.service
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Apply a changed unit now
+      ansible.builtin.meta: flush_handlers
+
+    - name: Is firewalld running?
+      ansible.builtin.command: systemctl is-active firewalld
+      register: tap_fw
+      changed_when: false
+      failed_when: false
+
+    - name: Let the mirror's VXLAN in, if firewalld runs
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - firewall-cmd --add-port=4789/udp
+        - firewall-cmd --permanent --add-port=4789/udp
+      when: tap_fw.stdout == 'active'
+      changed_when: true
+
+- name: Tap — does it see the bank's traffic? (20 seconds, nothing kept)
+  hosts: capture
+  become: true
+  become_flags: "-H -S -n -i"     # a root login shell: the capture scripts' proven path
+  gather_facts: false
+  tasks:
+    - name: Put the tap scripts in /tmp
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../scripts/{{ item }}"
+        dest: "/tmp/{{ item }}"
+        mode: "0755"
+      loop:
+        - b9-tap-check.sh
+        - b9-capture.sh
+
+    - name: Run the tap check on qday-mirror
+      ansible.builtin.command: bash /tmp/b9-tap-check.sh qday-mirror
+      register: tap_check
+      changed_when: false
+
+    - name: Show it
+      ansible.builtin.debug:
+        var: tap_check.stdout_lines

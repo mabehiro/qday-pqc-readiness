@@ -1,0 +1,101 @@
+---
+# Bootstrap the Q-Day hosts: film-safe names, tooling, the OpenSSL build the demo was proven on.
+# Run once per deployment, before every other playbook:
+#
+#   ansible-playbook -i ~/.qday-rhdp/inventory.yml playbooks/00-bootstrap.yml \
+#     -e qday_sno_a_ingress_ip=<cluster ingress ip> -e qday_sno_a_api_ip=<cluster api ip>
+#
+# The inventory comes from rhdp/aws-up.sh (or rhdp/inventory-refresh.sh). The two cluster IPs are
+# what the cluster's real *.apps and api names resolve to; each /etc/hosts entry is skipped while
+# its IP is empty.
+#
+# Every host gets:
+# - its inventory name as hostname (qday-legacy-a, ...), kept across reboots, so prompts and
+#   reports show film-safe names and never the platform's
+# - /etc/hosts entries for every host and the cluster under the film-safe qday.lab domain. Private
+#   IPs, so the hosts talk inside the VPC, where the tap's mirror sees them. The SNI on the wire is
+#   always a film-safe name, never the platform's real one
+# - the latest openssl: RHEL 9.8 images ship an older build than the one the demo was verified on
+# - the tooling the other playbooks and scripts use
+
+- name: Bootstrap the Q-Day hosts
+  hosts: all
+  become: true
+  tasks:
+    - name: Set the hostname to the inventory name
+      ansible.builtin.hostname:
+        name: "{{ inventory_hostname }}"
+
+    - name: Check for cloud-init
+      ansible.builtin.stat:
+        path: /etc/cloud/cloud.cfg.d
+      register: bs_cloud
+
+    - name: Keep the hostname and /etc/hosts across reboots (cloud-init would reset them)
+      ansible.builtin.copy:
+        dest: /etc/cloud/cloud.cfg.d/99-qday.cfg
+        content: |
+          # Q-Day demo: the hostname and /etc/hosts are set by 00-bootstrap.yml
+          preserve_hostname: true
+          manage_etc_hosts: false
+        owner: root
+        group: root
+        mode: "0644"
+      when: bs_cloud.stat.isdir | default(false)
+
+    - name: Populate /etc/hosts
+      ansible.builtin.blockinfile:
+        path: /etc/hosts
+        block: |
+          {% for h in groups['all'] | sort %}
+          {{ hostvars[h].private_ip | default(hostvars[h].ansible_host) }} {{ h }}.{{ qday_demo_domain }} {{ h }}
+          {% endfor %}
+          {% if qday_sno_a_ingress_ip | default('') %}
+          {{ qday_sno_a_ingress_ip }} {{ qbank_route_host }}
+          {% endif %}
+          {% if qday_sno_a_api_ip | default('') %}
+          {{ qday_sno_a_api_ip }} api.sno-a.{{ qday_demo_domain }}
+          {% endif %}
+        marker: "# {mark} Qday-demo"
+        create: true
+        backup: true
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Update openssl to the latest build
+      ansible.builtin.dnf:
+        name:
+          - openssl
+          - openssl-libs
+        state: latest
+
+    - name: Install tooling
+      ansible.builtin.dnf:
+        name:
+          - nmap-ncat
+          - tcpdump
+          - wireshark-cli       # tshark: the probe, b8-check.sh and the tap decode handshakes with it
+          - curl
+          - python3-pyyaml
+          - crypto-policies-scripts
+        state: present
+
+    - name: Create the report directory
+      ansible.builtin.file:
+        path: "{{ qday_report_dir }}"
+        state: directory
+        mode: "0775"
+
+    - name: Record baseline facts
+      ansible.builtin.shell: |
+        echo "hostname=$(hostname)"
+        echo "release=$(cat /etc/redhat-release)"
+        echo "openssl=$(openssl version)"
+        echo "policy=$(update-crypto-policies --show)"
+      register: baseline_facts
+      changed_when: false
+
+    - name: Show baseline facts
+      ansible.builtin.debug:
+        var: baseline_facts.stdout_lines

@@ -1,0 +1,174 @@
+---
+# The fictional bank workload on the RHEL tier.
+#
+# Servers (qday-legacy-b, qday-modern-a) get httpd + mod_ssl serving the "Q-Day Bank" page and a
+# transfer endpoint over TLS on :443. The client (qday-legacy-a) gets a systemd timer that makes one
+# transaction every few seconds, so the tap has steady traffic to archive (scripts/b9-capture.sh).
+#
+# This playbook never touches the crypto policy, and httpd is left on RHEL's defaults
+# (SSLCipherSuite PROFILE=SYSTEM), so the key exchange on the wire is the system policy's doing.
+
+- name: Bank backend — httpd + mod_ssl on the servers
+  hosts: servers
+  become: true
+  vars:
+    qbank_fqdn: "{{ inventory_hostname }}.{{ qday_demo_domain }}"
+  handlers:
+    - name: Restart httpd
+      ansible.builtin.service:
+        name: httpd
+        state: restarted
+
+  tasks:
+    - name: Install httpd and mod_ssl
+      ansible.builtin.dnf:
+        name:
+          - httpd
+          - mod_ssl
+        state: present
+
+    - name: Create the certificate directory
+      ansible.builtin.file:
+        path: "{{ qday_ca_dir }}"
+        state: directory
+        mode: "0755"
+
+    # A classical RSA certificate on purpose: the demo is about key exchange, not signatures.
+    - name: Create a self-signed server certificate (once)
+      ansible.builtin.command: >
+        openssl req -x509 -newkey rsa:3072 -nodes -days 365
+        -keyout {{ qday_ca_dir }}/qbank.key -out {{ qday_ca_dir }}/qbank.crt
+        -subj "/O={{ qbank_display_name }}/CN={{ qbank_fqdn }}"
+        -addext "subjectAltName=DNS:{{ qbank_fqdn }},DNS:{{ inventory_hostname }}"
+      args:
+        creates: "{{ qday_ca_dir }}/qbank.crt"
+      notify: Restart httpd
+
+    - name: Restrict the private key
+      ansible.builtin.file:
+        path: "{{ qday_ca_dir }}/qbank.key"
+        mode: "0600"
+
+    - name: Restore SELinux contexts on the certificate directory
+      ansible.builtin.command: restorecon -R {{ qday_ca_dir }}
+      changed_when: false
+
+    - name: Point mod_ssl at the certificate
+      ansible.builtin.lineinfile:
+        path: /etc/httpd/conf.d/ssl.conf
+        regexp: "^{{ item.key }}\\s"
+        line: "{{ item.key }} {{ item.value }}"
+      loop:
+        - { key: SSLCertificateFile, value: "{{ qday_ca_dir }}/qbank.crt" }
+        - { key: SSLCertificateKeyFile, value: "{{ qday_ca_dir }}/qbank.key" }
+      notify: Restart httpd
+
+    - name: Create the API directory
+      ansible.builtin.file:
+        path: /var/www/html/api
+        state: directory
+        mode: "0755"
+
+    - name: Deploy the bank page
+      ansible.builtin.copy:
+        dest: /var/www/html/index.html
+        mode: "0644"
+        content: |
+          <!doctype html>
+          <html><head><meta charset="utf-8"><title>{{ qbank_display_name }}</title></head>
+          <body style="font-family:sans-serif;max-width:40em;margin:3em auto">
+          <h1>{{ qbank_display_name }}</h1>
+          <p>Settlement service &middot; {{ inventory_hostname }}</p>
+          <p>A fictional bank for a public demo. No real institution, customer or account.</p>
+          </body></html>
+
+    - name: Deploy the transfer endpoint
+      ansible.builtin.copy:
+        dest: /var/www/html/api/transfer.json
+        mode: "0644"
+        content: |
+          {"bank": "{{ qbank_display_name }}", "service": "settlement",
+           "status": "accepted", "from": "ACCT-0001", "to": "ACCT-0002",
+           "amount": "1250.00", "currency": "EUR"}
+
+    # If any of these exist, httpd is choosing the groups instead of the crypto policy.
+    - name: Look for directives that would override the crypto policy
+      ansible.builtin.shell: |
+        grep -rhiE '^\s*SSLOpenSSLConfCmd\s+(Groups|Curves)' /etc/httpd/
+        grep -rhiE '^\s*SSLCipherSuite\s' /etc/httpd/ | grep -viE 'PROFILE=SYSTEM'
+        true
+      register: overrides
+      changed_when: false
+
+    - name: Fail if httpd overrides the crypto policy
+      ansible.builtin.assert:
+        that: overrides.stdout | length == 0
+        fail_msg: "httpd config overrides the crypto policy: {{ overrides.stdout_lines }}"
+
+    - name: Open https in firewalld (if it is running)
+      ansible.builtin.shell: |
+        firewall-cmd --state >/dev/null 2>&1 || exit 0
+        firewall-cmd --query-service=https >/dev/null && exit 0
+        firewall-cmd --permanent --add-service=https && firewall-cmd --reload && echo changed
+      register: fw
+      changed_when: "'changed' in fw.stdout"
+
+    - name: Start and enable httpd
+      ansible.builtin.service:
+        name: httpd
+        state: started
+        enabled: true
+
+    - name: Apply pending restarts before the check
+      ansible.builtin.meta: flush_handlers
+
+    - name: Check the bank answers over TLS
+      ansible.builtin.command: curl -sk --max-time 5 https://localhost/api/transfer.json
+      register: probe
+      changed_when: false
+      failed_when: "'accepted' not in probe.stdout"
+
+- name: Transaction generator on the client
+  hosts: clients
+  become: true
+  tasks:
+    - name: Install the transaction service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/qbank-txn.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Q-Day Bank — one settlement transaction
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/bin/curl -sk --max-time 5 -o /dev/null https://{{ qbank_server }}/api/transfer.json
+
+    - name: Install the transaction timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/qbank-txn.timer
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Q-Day Bank — a transaction every {{ qbank_txn_interval }}
+
+          [Timer]
+          OnBootSec=30s
+          OnUnitActiveSec={{ qbank_txn_interval }}
+          AccuracySec=1s
+
+          [Install]
+          WantedBy=timers.target
+
+    - name: Start and enable the timer
+      ansible.builtin.systemd:
+        name: qbank-txn.timer
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: Make one transaction now
+      ansible.builtin.command: curl -sk --max-time 5 https://{{ qbank_server }}/api/transfer.json
+      register: txn
+      changed_when: false
+      failed_when: "'accepted' not in txn.stdout"

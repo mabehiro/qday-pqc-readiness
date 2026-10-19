@@ -1,0 +1,37 @@
+---
+# Discovery: which endpoints are harvestable today, ranked by how long their data stays
+# sensitive. READ-ONLY on every target. See roles/pqc_inventory/README.md.
+#
+#   ansible-playbook playbooks/30-discover.yml
+#   ansible-playbook playbooks/30-discover.yml -e qday_sno_a_api_ip=<ip>        # include the sno-a API
+#   ansible-playbook playbooks/30-discover.yml -e "pqi_become_flags='-H -S -n -i'"  # the SELinux fallback
+#
+# Play 1 reads each host's crypto policy and TCP listeners. Play 2 probes every listener (and the
+# sno-a endpoints) from the scanner, a RHEL 10.2 host whose stock policy offers X25519MLKEM768,
+# then ranks the results and writes reports/discovery-<date>-<time>Z/ on the control node.
+
+- name: Discovery 1/2 — what each host's policy allows, and what listens
+  hosts: qday_targets
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read the crypto state and listeners
+      ansible.builtin.include_role:
+        name: pqc_inventory
+        tasks_from: facts
+
+- name: Discovery 2/2 — probe every endpoint from a PQ-capable scanner, then rank
+  hosts: scanner
+  become: true
+  become_flags: "{{ pqi_become_flags | default('-H -S -n') }}"   # sudo's default
+  gather_facts: false
+  tasks:
+    - name: Probe
+      ansible.builtin.include_role:
+        name: pqc_inventory
+        tasks_from: probe
+
+    - name: Rank and report
+      ansible.builtin.include_role:
+        name: pqc_inventory
+        tasks_from: report

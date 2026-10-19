@@ -1,0 +1,50 @@
+---
+# READ-ONLY on every target: the crypto state, the same reads as 10-baseline-check.yml, plus the TCP
+# listeners the scanner will probe.
+
+- name: Read the crypto state and the TCP listeners (changes nothing)
+  ansible.builtin.shell: |
+    echo "release=$(cat /etc/redhat-release)"
+    echo "openssl=$(openssl version)"
+    echo "policy=$(update-crypto-policies --show)"
+    grep -iE '^[[:space:]]*Groups[[:space:]]*=' /etc/crypto-policies/back-ends/opensslcnf.config | sed 's/^/groups=/'
+    # "<port> <process>" for every TCP listener not bound to loopback, one per port
+    ss -Htlnp | awk '{
+      addr = $4; port = addr; sub(/.*:/, "", port); host = addr; sub(/:[^:]*$/, "", host)
+      if (host ~ /^(127\.|\[::1\]|::1)/) next
+      proc = $6; sub(/^users:\(\("/, "", proc); sub(/".*/, "", proc); if (proc == "") proc = "?"
+      print port, proc
+    }' | sort -un -k1,1 | sed 's/^/listen=/'
+  register: pqi_raw
+  changed_when: false
+  check_mode: false
+
+- name: Parse the crypto state
+  ansible.builtin.set_fact:
+    pqi_host:
+      release: "{{ (pqi_raw.stdout_lines | select('match', '^release=') | first | default('release='))[8:] }}"
+      openssl: "{{ (pqi_raw.stdout_lines | select('match', '^openssl=') | first | default('openssl='))[8:] }}"
+      policy: "{{ (pqi_raw.stdout_lines | select('match', '^policy=') | first | default('policy='))[7:] }}"
+      groups: "{{ (pqi_raw.stdout_lines | select('match', '^groups=') | first | default('groups='))[7:] }}"
+      hybrid: "{{ pqi_raw.stdout_lines | select('match', '^groups=') | join(' ') | upper is search('MLKEM') }}"
+    pqi_endpoints_local: []
+
+- name: List this host's endpoints for the scanner
+  ansible.builtin.set_fact:
+    pqi_endpoints_local: >-
+      {{ pqi_endpoints_local + [{
+           'host': inventory_hostname,
+           'connect': inventory_hostname,
+           'port': item.split()[0] | int,
+           'sni': inventory_hostname ~ '.' ~ qday_demo_domain,
+           'proc': item.split()[1] | default('?')
+         }] }}
+  loop: "{{ pqi_raw.stdout_lines | select('match', '^listen=') | map('regex_replace', '^listen=', '') | list }}"
+  when: (item.split()[0] | int) not in pqi_skip_ports
+
+- name: Show what was found
+  ansible.builtin.debug:
+    msg:
+      - "policy={{ pqi_host.policy }}  hybrid ML-KEM in Groups: {{ pqi_host.hybrid }}"
+      - "{{ pqi_host.openssl }} on {{ pqi_host.release }}"
+      - "listeners: {{ pqi_endpoints_local | map(attribute='port') | join(', ') | default('none', true) }}"

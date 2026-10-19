@@ -1,0 +1,115 @@
+---
+# Remediation: hybrid post-quantum key exchange on the legacy tier.
+#
+#   ansible-playbook playbooks/40-remediate.yml                                 # DEFAULT:PQ — T4
+#   ansible-playbook playbooks/40-remediate.yml -e qday_legacy_policy=DEFAULT   # revert, for retakes
+#
+# Sets the system crypto policy on the RHEL 9.x hosts, then restarts the TLS services on them: a
+# policy applies to processes started after the change. Both sides of the legacy tier need it — a
+# RHEL 9.8 server on DEFAULT selects x25519 even when the client offers ML-KEM.
+# RHEL 10.x hosts are left alone: stock DEFAULT there already offers X25519MLKEM768.
+# No reboot, no application change, no override in httpd (it keeps RHEL's SSLCipherSuite PROFILE=SYSTEM).
+#
+# The client's transactions (qbank-txn.timer) start a new curl each time, so they pick up the policy
+# with no restart.
+#
+# This playbook's output is not the proof. The config proof is
+# 10-baseline-check.yml -e qday_expect=after; the wire proof is a handshake decode
+# (scripts/b8-check.sh). Every claim has to be falsifiable (README, RULE 1).
+
+- name: Remediate — hybrid post-quantum key exchange on the legacy tier
+  hosts: qday_targets
+  become: true
+  gather_facts: true
+  gather_subset: [min]
+  vars:
+    rm_policy: "{{ qday_legacy_policy | default('DEFAULT:PQ') }}"
+    # services whose TLS listeners must restart to load the new policy; skipped where not running
+    rm_services: "{{ qday_tls_services | default(['httpd']) }}"
+
+  tasks:
+    - name: Check the policy asked for
+      ansible.builtin.assert:
+        that: rm_policy in ['DEFAULT:PQ', 'DEFAULT']
+        fail_msg: >-
+          qday_legacy_policy must be DEFAULT:PQ (remediate) or DEFAULT (revert), not '{{ rm_policy }}'.
+          Never NO-PQ: that would stage a classical "before", which RULE 1 rules out.
+        quiet: true
+
+    - name: Leave the RHEL 10 tier alone
+      ansible.builtin.debug:
+        msg: "RHEL {{ ansible_distribution_version }}: stock DEFAULT already offers X25519MLKEM768. Nothing to do."
+      when: ansible_distribution_major_version != '9'
+
+    - name: Stop here on the RHEL 10 tier
+      ansible.builtin.meta: end_host
+      when: ansible_distribution_major_version != '9'
+
+    - name: Read the current policy
+      ansible.builtin.command: update-crypto-policies --show
+      register: rm_before
+      changed_when: false
+      check_mode: false
+
+    - name: Check the PQ subpolicy ships with this release
+      ansible.builtin.stat:
+        path: /usr/share/crypto-policies/policies/modules/PQ.pmod
+      register: rm_pmod
+      when: rm_policy == 'DEFAULT:PQ'
+
+    - name: Fail if it doesn't
+      ansible.builtin.assert:
+        that: rm_pmod.stat.exists
+        fail_msg: >-
+          No PQ.pmod on {{ inventory_hostname }} (RHEL {{ ansible_distribution_version }}). DEFAULT:PQ
+          needs RHEL 9.7 or later with a current crypto-policies package. Don't work around it: raise it.
+        quiet: true
+      when: rm_policy == 'DEFAULT:PQ'
+
+    - name: Set the system crypto policy
+      ansible.builtin.command: update-crypto-policies --set {{ rm_policy }}
+      register: rm_set
+      changed_when: true     # only runs when the policy differs
+      when: rm_before.stdout != rm_policy
+
+    # A service started before the current policy was applied still runs the old one. Comparing
+    # start times, rather than "did this run change the policy", also restarts a service left stale
+    # by a policy set by hand or by an earlier run that failed before its restart.
+    - name: Find TLS services started before the current policy
+      ansible.builtin.shell: |
+        applied=$(stat -c %Y /etc/crypto-policies/state/current)
+        for s in {{ rm_services | join(' ') }}; do
+          systemctl is-active -q "$s" || continue
+          started=$(date -d "$(systemctl show -P ActiveEnterTimestamp "$s")" +%s)
+          [ "$started" -le "$applied" ] && echo "$s"
+        done
+        true
+      register: rm_stale
+      changed_when: false
+      check_mode: false
+
+    - name: Restart them, so they load the new policy
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: restarted
+      loop: "{{ rm_stale.stdout_lines }}"
+      register: rm_restart
+
+    - name: Read the policy back
+      ansible.builtin.command: update-crypto-policies --show
+      register: rm_after
+      changed_when: false
+      check_mode: false
+
+    - name: Show the change
+      ansible.builtin.debug:
+        msg: >-
+          {{ rm_before.stdout }} -> {{ rm_after.stdout }};
+          restarted: {{ (rm_restart.results | default([]) | selectattr('changed', 'defined')
+                         | selectattr('changed') | map(attribute='item') | list | join(', ')) or 'nothing' }}
+
+    - name: Assert the policy took
+      ansible.builtin.assert:
+        that: rm_after.stdout == rm_policy or ansible_check_mode
+        fail_msg: "Policy is {{ rm_after.stdout }}, expected {{ rm_policy }}."
+        quiet: true

@@ -1,0 +1,6 @@
+---
+- name: Use this role through its entry points
+  ansible.builtin.fail:
+    msg: >-
+      pqc_inventory runs in two plays: tasks_from=facts on every target, then tasks_from=probe and
+      tasks_from=report on the scanner. See playbooks/30-discover.yml.

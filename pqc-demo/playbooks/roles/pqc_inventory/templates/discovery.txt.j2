@@ -1,0 +1,15 @@
+Q-Day Bank (fictional) - post-quantum exposure, {{ pqi_stamp }}
+Scanner {{ inventory_hostname }} ({{ ((pqi_host | default({})).openssl | default('openssl ?')).split()[:2] | join(' ') }}) offers X25519MLKEM768 to every server
+
+ #  ENDPOINT               SERVICE                      KEY EXCHANGE           STATUS         KEEP
+{% for r in pqi_ranked %}
+{{ '%2d  %-22s %-28s %-22s %-14s %s' | format(loop.index, r.endpoint[:22], r.service[:28], r.kex[:22], r.status, (r.years ~ ' y') if r.years | int > 0 else '-') }}
+{% endfor %}
+
+HARVESTABLE   classical key exchange today: a recording made now stays readable to its holder
+              once a cryptographically relevant quantum computer exists.
+KEEP          how long that data must stay secret. An input (qday_data_profile), not a measurement.
+{% if pqi_ranked | selectattr('status', 'eq', 'CAPTURE FAILED') | list %}
+CAPTURE FAILED  the probe ran but captured no packets. Not a result: re-run before using this table.
+{% endif %}
+Servers: the ServerHello from one probe handshake. Clients: their crypto policy's Groups line.

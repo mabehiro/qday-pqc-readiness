@@ -1,0 +1,70 @@
+# The fictional bank workload on the cluster (sno-a).
+#   oc new-project qbank && oc apply -f qbank.yaml
+# The edge route is created separately with `oc create route edge`, because it needs the
+# film-safe hostname and its own certificate.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: qbank-content
+data:
+  index.html: |
+    <!doctype html>
+    <html><head><meta charset="utf-8"><title>Q-Day Bank (fictional)</title></head>
+    <body style="font-family:sans-serif;max-width:40em;margin:3em auto">
+    <h1>Q-Day Bank (fictional)</h1>
+    <p>Settlement service &middot; sno-a</p>
+    <p>A fictional bank for a public demo. No real institution, customer or account.</p>
+    </body></html>
+  transfer.json: |
+    {"bank": "Q-Day Bank (fictional)", "service": "settlement",
+     "status": "accepted", "from": "ACCT-0001", "to": "ACCT-0002",
+     "amount": "1250.00", "currency": "EUR"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qbank
+  labels:
+    app: qbank
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: qbank
+  template:
+    metadata:
+      labels:
+        app: qbank
+    spec:
+      containers:
+        - name: httpd
+          image: registry.access.redhat.com/ubi9/httpd-24
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            # ubi9/httpd-24 serves /var/www/html (httpd.conf DocumentRoot), not /opt/app-root/src.
+            # Mounted at /opt/app-root/src, / gave 403 and /api/transfer.json 404.
+            - name: content
+              mountPath: /var/www/html
+              readOnly: true
+      volumes:
+        - name: content
+          configMap:
+            name: qbank-content
+            items:
+              - key: index.html
+                path: index.html
+              - key: transfer.json
+                path: api/transfer.json
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qbank
+spec:
+  selector:
+    app: qbank
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080

@@ -1,0 +1,131 @@
+---
+# Baseline check — READ-ONLY. Records and asserts the crypto state of each target; sets nothing.
+# Replaces 10-baseline.yml, which forced DEFAULT:NO-PQ onto every host. That would manufacture the
+# "before" state, and the demo never stages one: stock DEFAULT on RHEL 9.8 is already classical,
+# and stock RHEL 10.2 is already hybrid post-quantum.
+#
+#   ansible-playbook playbooks/10-baseline-check.yml                      # before: gate for the archive
+#   ansible-playbook playbooks/10-baseline-check.yml -e qday_expect=after # after 40-remediate.yml
+#
+# This checks configuration only. The proof on the wire stays the handshake decode
+# (scripts/b8-check.sh and the pcaps): every claim has to be falsifiable (README, RULE 1).
+#
+# The only thing it writes is a report per host in {{ qday_report_dir }}.
+
+- name: Baseline check — what key exchange does each host's policy allow?
+  hosts: qday_targets
+  become: true
+  vars:
+    bl_expect: "{{ qday_expect | default('before') }}"
+    bl_tier: >-
+      {{ 'legacy' if ansible_distribution_major_version == '9'
+         else 'modern' if ansible_distribution_major_version == '10'
+         else 'unknown' }}
+    # legacy (9.x): classical on stock DEFAULT; hybrid only after 40-remediate.yml sets DEFAULT:PQ
+    # modern (10.x): hybrid on stock DEFAULT, before and after
+    bl_want_policy: "{{ 'DEFAULT:PQ' if (bl_tier == 'legacy' and bl_expect == 'after') else 'DEFAULT' }}"
+    bl_want_hybrid: "{{ bl_tier == 'modern' or bl_expect == 'after' }}"
+
+  tasks:
+    - name: Check qday_expect
+      ansible.builtin.assert:
+        that: bl_expect in ['before', 'after']
+        fail_msg: "qday_expect must be 'before' or 'after', not '{{ bl_expect }}'"
+        quiet: true
+
+    - name: Read the crypto state (changes nothing)
+      ansible.builtin.shell: |
+        echo "release=$(cat /etc/redhat-release)"
+        echo "openssl=$(openssl version)"
+        echo "policy=$(update-crypto-policies --show)"
+        grep -iE '^[[:space:]]*Groups[[:space:]]*=' /etc/crypto-policies/back-ends/opensslcnf.config | sed 's/^/groups=/'
+        for m in PQ NO-PQ; do
+          if [ -e "/usr/share/crypto-policies/policies/modules/$m.pmod" ]; then
+            echo "module_$m=present"
+          else
+            echo "module_$m=absent"
+          fi
+        done
+      register: bl_raw
+      changed_when: false
+      check_mode: false
+
+    - name: Parse it
+      ansible.builtin.set_fact:
+        bl_policy: "{{ (bl_raw.stdout_lines | select('match', '^policy=') | first | default('policy='))[7:] }}"
+        bl_groups: "{{ bl_raw.stdout_lines | select('match', '^groups=') | list }}"
+        bl_hybrid: "{{ bl_raw.stdout_lines | select('match', '^groups=') | join(' ') | upper is search('MLKEM') }}"
+
+    - name: Create the report directory
+      ansible.builtin.file:
+        path: "{{ qday_report_dir }}"
+        state: directory
+        mode: "0775"
+
+    # Written before the asserts, so a failing host still leaves its evidence behind.
+    - name: Write the report
+      ansible.builtin.copy:
+        dest: "{{ qday_report_dir }}/baseline-{{ bl_expect }}-{{ inventory_hostname }}.txt"
+        mode: "0644"
+        content: |
+          host={{ inventory_hostname }}
+          tier={{ bl_tier }}
+          expect={{ bl_expect }}
+          want_policy={{ bl_want_policy }}
+          want_hybrid={{ bl_want_hybrid }}
+          found_policy={{ bl_policy }}
+          found_hybrid={{ bl_hybrid }}
+          --- raw ---
+          {{ bl_raw.stdout }}
+
+    - name: Show the baseline evidence in the job log
+      ansible.builtin.debug:
+        msg: "{{ bl_evidence_lines }}"
+      vars:
+        bl_evidence_lines: >-
+          {{
+            [
+              'host=' ~ inventory_hostname,
+              'tier=' ~ bl_tier,
+              'expect=' ~ bl_expect,
+              'want_policy=' ~ bl_want_policy,
+              'want_hybrid=' ~ bl_want_hybrid,
+              'found_policy=' ~ bl_policy,
+              'found_hybrid=' ~ bl_hybrid,
+              '--- raw ---'
+            ] + bl_raw.stdout_lines
+          }}
+
+    - name: Assert the host is one this demo knows
+      ansible.builtin.assert:
+        that: bl_tier != 'unknown'
+        fail_msg: "RHEL {{ ansible_distribution_major_version }} is neither the 9.x legacy nor the 10.x modern tier"
+        quiet: true
+
+    - name: Assert the Groups line was found
+      ansible.builtin.assert:
+        that: bl_groups | length > 0
+        fail_msg: >-
+          No Groups line in /etc/crypto-policies/back-ends/opensslcnf.config. Don't guess:
+          save the file as it is and raise it.
+        quiet: true
+
+    - name: Assert the policy
+      ansible.builtin.assert:
+        that: bl_policy == bl_want_policy
+        fail_msg: >-
+          Policy is {{ bl_policy }}, expected {{ bl_want_policy }} for the {{ bl_tier }} tier
+          ({{ bl_expect }}). {{ 'Do not capture the archive (b9-capture.sh) until the tier is back on DEFAULT.'
+          if bl_expect == 'before' else 'Has 40-remediate.yml run on this host?' }}
+        quiet: true
+
+    - name: Assert the key exchange the policy allows
+      ansible.builtin.assert:
+        that: bl_hybrid | bool == bl_want_hybrid | bool
+        fail_msg: >-
+          Hybrid ML-KEM {{ 'present' if bl_hybrid | bool else 'absent' }} in the Groups line, expected
+          {{ 'present' if bl_want_hybrid | bool else 'absent' }} for the {{ bl_tier }} tier ({{ bl_expect }}).
+          {{ 'The legacy tier is not classical: do not capture the archive, and do not force it back with NO-PQ; find out why.'
+          if (bl_tier == 'legacy' and bl_expect == 'before')
+          else 'Record it and raise it; do not change the policy to make this pass.' }}
+        quiet: true
