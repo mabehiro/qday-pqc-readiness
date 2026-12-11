@@ -45,7 +45,8 @@ cat /etc/redhat-release
 hostname -s
 date -u
 # tcpdump writes to /tmp from a root login shell; under SELinux, plain sudo gets Permission denied
-timeout "${MIN}m" tcpdump -i "$IFACE" -nn -s0 -w "$PCAP" "$FILTER"
+# --foreground keeps tcpdump on the terminal, so Ctrl-C stops it (and nothing is kept)
+timeout --foreground "${MIN}m" tcpdump -i "$IFACE" -nn -s0 -w "$PCAP" "$FILTER"
 date -u
 
 # ClientHello: every distinct offered-groups list, counted
@@ -93,4 +94,4 @@ chmod 0444 "$ARCH/$NAME".*
 ls -l "$ARCH"
 echo
 echo "FROZEN: $ARCH/$NAME.pcap — every handshake classical."
-echo "Bring back $ARCH/$NAME.pcap{,.sha256} and $OUT/$NAME.log (Part D)."
+echo "It stays on this host, read-only, for the end of the demo. The run log is $OUT/$NAME.log."

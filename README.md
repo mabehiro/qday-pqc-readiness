@@ -170,21 +170,30 @@ The bank, its hosts and its data are fictional. Every packet comes from the lab 
 
 ## Deploy it
 
-On Red Hat Demo Platform, from an **"Ansible Product Demos"** order. On its bastion:
+On Red Hat Demo Platform, order **Field Sourced Content: OpenShift (dedicated)** on AWS, single node,
+OpenShift 4.22, with the **AAP** base workload and an **Open Environment** AWS account, and fill in:
 
-```bash
-git clone <this repo> qday && cd qday
-bash rhdp/setup.sh all
-```
+| Field | Value |
+|---|---|
+| GitOps repository URL | `https://github.com/mabehiro/qday-pqc-readiness.git` |
+| GitOps path | `rhdp/fsc` |
+| GitOps revision | `main` |
+| Deploy Showroom | ✔ |
 
-The setup builds the four RHEL hosts in the order's AWS sandbox and configures them through the
-**AAP the order already runs**: nothing installs Ansible. It ends with checks that the lab is
-ready. Details, stages and teardown: **[rhdp/README.md](rhdp/README.md)**.
+Argo CD deploys the chart in `rhdp/fsc/`: a Job that builds the four RHEL hosts in the order's AWS
+account and configures them through the **AAP the order already runs**: nothing installs Ansible.
+Open the order's Showroom and follow the guide from step 1, which hands the Job the AWS keys. The
+lab is ready in about 9 minutes.
+
+Without the catalog, `bash rhdp/setup.sh all` does the same from any shell with `oc` logged in to
+an OpenShift 4.22 cluster that runs AAP 2.7. Details, stages and teardown:
+**[rhdp/README.md](rhdp/README.md)**.
 
 ## Run the demo
 
-**[rhdp/DEMO.md](rhdp/DEMO.md)** covers the four demo job templates (the setup creates them), the
-tap, and the run order, with the decode each step should show.
+The **Showroom guide** (`content/`, built by RHDP next to a terminal) walks through it: harvest the
+bank's traffic on the tap, Discover, Remediate, prove it on the wire, reset. The command-line
+version, with the decode each step should show, is **[rhdp/DEMO.md](rhdp/DEMO.md)**.
 
 ## What we found
 
@@ -205,7 +214,8 @@ check the product documentation for what is supported in your environment.
 
 | Path | What it is |
 |---|---|
-| `rhdp/` | Deploy on RHDP (`setup.sh`), the demo guide (`DEMO.md`), teardown |
+| `rhdp/` | Deploy on RHDP: the Field Sourced Content chart (`fsc/`), `setup.sh`, the demo guide (`DEMO.md`), teardown |
+| `content/`, `site.yml`, `ui-config.yml` | The Showroom guide (Antora) RHDP shows next to the lab's terminal |
 | `pqc-demo/playbooks/` | Bootstrap, bank workload, tap, discovery (`30-discover.yml`), remediation (`40-remediate.yml`), checks |
 | `pqc-demo/playbooks/roles/pqc_inventory/` | The reusable part: post-quantum exposure discovery for a RHEL + OpenShift fleet |
 | `pqc-demo/openshift/` | The bank's payments API on OpenShift |

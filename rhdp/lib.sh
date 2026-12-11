@@ -5,7 +5,7 @@
 #
 # Overrides, from the environment:
 #   PROFILE      aws CLI profile for the RHDP sandbox                  qday-rhdp
-#   REGION       AWS region of the sandbox       the profile's region, else us-east-2
+#   REGION       AWS region of the sandbox       AWS_REGION, else the profile's region, else us-east-2
 #   TAG_KEY/TAG  tag on every AWS resource these scripts create;
 #                teardown finds exactly those by it                     qday / qday-rhdp
 #   VPC_PREFIX   first two octets of the hosts' VPC (a /16)             10.99
@@ -15,7 +15,7 @@
 
 PROFILE="${PROFILE:-qday-rhdp}"
 PATH="$HOME/.local/bin:$PATH"   # setup.sh installs the aws CLI here
-REGION="${REGION:-$(aws configure get region --profile "${PROFILE:-qday-rhdp}" 2>/dev/null || true)}"
+REGION="${REGION:-${AWS_REGION:-$(aws configure get region --profile "${PROFILE:-qday-rhdp}" 2>/dev/null || true)}}"
 REGION="${REGION:-us-east-2}"
 TAG_KEY="${TAG_KEY:-qday}"
 TAG="${TAG:-qday-rhdp}"
@@ -45,6 +45,43 @@ need_oc() {
   ocq whoami >/dev/null 2>&1 || die "cluster API not answering, or not logged in (${KC:-oc default kubeconfig})"
 }
 ocq() { if [[ -n "$KC" ]]; then oc --kubeconfig="$KC" "$@"; else oc "$@"; fi; }
+
+# resolve4 NAME: the first IPv4 address NAME resolves to. getent on Linux (the order's bastion ships a
+# dig that fails to load against its OpenSSL); python3 on a Mac, which has no getent.
+resolve4() {
+  local ip
+  ip=$(getent ahostsv4 "$1" 2>/dev/null | awk 'NR == 1 && $1 ~ /^[0-9.]+$/ {print $1}')
+  [[ -n "$ip" ]] || ip=$(python3 -c 'import socket,sys; print(socket.gethostbyname(sys.argv[1]))' "$1" 2>/dev/null)
+  echo "$ip"
+}
+
+# resolve4_public NAME: as resolve4, but the address the internet sees. In a pod (the FSC Job) the
+# cluster's private DNS zone answers for the API name with the internal load balancer's 10.x address,
+# which the RHEL hosts, in their own VPC, can't reach. Then ask public DNS over HTTPS (no dig needed).
+resolve4_public() {
+  local ip
+  ip=$(resolve4 "$1")
+  if [[ -z "$ip" || "$ip" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.) ]]; then
+    ip=$(curl -s --max-time 10 -H 'accept: application/dns-json' "https://cloudflare-dns.com/dns-query?name=$1&type=A" \
+      | jq -r '[.Answer[]? | select(.type == 1) | .data][0] // empty' 2>/dev/null || true)
+  fi
+  echo "$ip"
+}
+
+# This machine SSHes to the hosts too (live-wireshark.sh's second hop, to qday-tap). After a
+# stop/start its public IP can be a new one, so allow the current one on tcp/22 if it isn't yet.
+allow_this_machine() {
+  local ip sg allowed
+  ip=$(curl -s --max-time 5 https://checkip.amazonaws.com | tr -d '[:space:]' || true)
+  [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { echo "could not learn this machine's public IP: tcp/22 not checked"; return 0; }
+  sg=$(aws ec2 describe-security-groups "${A[@]}" "${F[@]}" --query 'SecurityGroups[0].GroupId' --output text)
+  allowed=$(aws ec2 describe-security-groups "${A[@]}" --group-ids "$sg" \
+    --query 'SecurityGroups[0].IpPermissions[?FromPort==`22`].IpRanges[].CidrIp' --output text)
+  if grep -qwF "$ip/32" <<<"$allowed"; then echo "this machine already allowed on tcp/22"; return 0; fi
+  aws ec2 authorize-security-group-ingress "${A[@]}" --group-id "$sg" \
+    --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$ip/32,Description=qday-bastion}]" >/dev/null || return 1
+  echo "added tcp/22 from this machine's public IP"
+}
 
 # One field of a host's inventory line: inv_field <host> 1 = public IP, 2 = private IP.
 inv_field() { sed -nE "s/^ *$1: \{ ansible_host: ([0-9.]+), private_ip: ([0-9.]+) \}.*/\\$2/p" "$INV"; }

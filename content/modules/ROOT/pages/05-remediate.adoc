@@ -1,0 +1,43 @@
+= 5. Remediate
+
+== Run the fix
+
+In AAP, launch *Remediate — legacy tier to DEFAULT:PQ*. No questions: one click.
+
+Look for `DEFAULT -> DEFAULT:PQ` on `qday-legacy-a` and `qday-legacy-b`, and httpd restarted. A
+crypto policy applies to processes started after the change, so the job restarts the bank's server.
+Nothing else changes: same certificates, same application, same ports.
+
+== Record again, on the tap
+
+Back in the terminal, as root on the tap. If the prompt says `lab-user` instead of
+`root@qday-tap`, the session to the tap has ended; connect again:
+
+[source,bash,role=execute]
+----
+[ -s ~/.qday.pem ] || { oc extract secret/qday-state -n qday --keys=qday-rhdp.pem --to=- > ~/.qday.pem && chmod 600 ~/.qday.pem; }
+TAP=$(oc extract secret/qday-state -n qday --keys=inventory.yml --to=- | sed -nE 's/.*qday-tap: \{ ansible_host: ([0-9.]+).*/\1/p')
+ssh -i ~/.qday.pem -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=60 ec2-user@$TAP
+----
+
+then `sudo -i`. Now record:
+
+[source,bash,role=execute]
+----
+rm -f /tmp/after.pcap
+tcpdump -i qday-mirror -nn -v -U -w /tmp/after.pcap "tcp port 443 and host qday-legacy-a and host qday-legacy-b"
+----
+
+After about 30 seconds press `Ctrl+C`, and decode as before:
+
+[source,bash,role=execute]
+----
+tshark -r /tmp/after.pcap -Y 'tls.handshake.type == 1' -T fields -e tls.handshake.extensions_supported_group | sort | uniq -c
+tshark -r /tmp/after.pcap -Y 'tls.handshake.type == 2' -T fields -e tls.handshake.extensions_key_share_group | sort | uniq -c
+----
+
+* The client's offer now includes `0x11ec` (= 4588, the ML-KEM hybrid group).
+* The server selects `4588`: *X25519MLKEM768*, hybrid post-quantum key exchange.
+
+Same bank, same transaction, now protected against harvest-now-decrypt-later. The proof is this
+decode, taken from the wire.

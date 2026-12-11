@@ -1,0 +1,98 @@
+= 7. Reset, live view, stop/start
+
+== Run it again
+
+In AAP, launch *Revert — legacy tier to DEFAULT (rehearsal)*, then *Check — crypto policy* with
+`before`. The lab is back where it started; the archive is not touched.
+
+== Optional: watch it live in Wireshark on your laptop
+
+The tap can stream its capture straight into Wireshark on your laptop (macOS or Linux), so you see
+the handshakes change while Remediate runs. These steps run on *your laptop*, not in the terminal
+tab.
+
+. *Install the tools*: Wireshark, `git`, `jq`, the AWS CLI and the OpenShift CLI `oc`. On a Mac:
++
+[source,bash]
+----
+brew install --cask wireshark
+brew install git jq awscli openshift-cli
+----
+
+. *Get this lab's scripts*:
++
+[source,bash,subs="attributes"]
+----
+git clone {repo_url} qday-lab
+cd qday-lab
+----
+
+. *Log `oc` in to this cluster*. In the OpenShift console, click your user name (top right), then
+*Copy login command*, then *Display Token*. Copy the `oc login --token=... --server=...` line and
+run it on your laptop.
+
+. *Save your order's AWS keys* as a profile named `qday`. It asks four questions: paste the access
+key ID and secret access key from your RHDP order page, enter `us-east-2` as the region (or the
+region your order shows), and press Enter for the output format.
++
+[source,bash]
+----
+aws configure --profile qday
+aws sts get-caller-identity --profile qday      # prints the account: the profile works
+----
+
+. *Fetch the lab's SSH key* and allow your laptop's IP address to reach the tap:
++
+[source,bash]
+----
+export KC=~/.kube/config PROFILE=qday QDAY_STATE=~/.qday
+bash rhdp/fsc-pull.sh
+----
++
+It ends with `done: try 'bash rhdp/live-wireshark.sh --test'`.
+
+. *Test the path* (15 seconds, no window):
++
+[source,bash]
+----
+bash rhdp/live-wireshark.sh --test
+----
++
+It ends with `OK:` and a byte count.
+
+. *Open Wireshark, live*:
++
+[source,bash]
+----
+bash rhdp/live-wireshark.sh
+----
++
+Wireshark opens with one row per ServerHello, and a *Group* column. A new row arrives every ~5
+seconds with `29` (x25519). Click a row and open *Transport Layer Security* → *Server Hello* →
+*Extension: key_share* to see the group the server chose:
++
+image::wireshark-before.png[Wireshark before the fix: every handshake between the payment gateway and the settlement backend selects x25519 (29)]
++
+Launch *Remediate* in AAP: once httpd restarts, new rows show `4588` (X25519MLKEM768). Close
+Wireshark to stop.
+
+If you open a new laptop terminal later, run the `export` line from step 5 again first.
+
+== After a scheduled stop/start
+
+The hosts get new public IPs when the environment restarts. Run the setup Job again: it reuses the
+same hosts and updates AAP's inventory.
+
+. Open Argo CD: in the OpenShift console, click the grid icon at the top, then *Cluster Argo CD*,
+  and log in with OpenShift as the admin user from your order page.
+. Open the *field-content* Application, click *Sync*, then *Synchronize*. This replaces the Job
+  `qday-setup` with a new run.
+. Follow it here:
++
+[source,bash,role=execute]
+----
+oc -n qday logs -f job/qday-setup
+----
++
+It ends with `done: the lab is ready` after about 7 minutes. The AWS keys and the lab's state are
+kept in the cluster, so there is nothing to paste again.

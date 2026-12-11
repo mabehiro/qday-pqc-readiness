@@ -1,0 +1,51 @@
+= 6. Prove it
+
+== The fleet agrees
+
+In AAP:
+
+. Launch *Check — crypto policy*, and pick `after`. It passes: both RHEL 9.8 hosts are on
+  `DEFAULT:PQ`, the RHEL 10.2 hosts untouched.
+. Launch *Discover* again. No *HARVESTABLE* rows are left; every TLS row is post-quantum.
+
+Compare with the table from step 4: rows 1 and 2 changed, nothing else did.
+
+[source,text]
+----
+ #  ENDPOINT               SERVICE                      KEY EXCHANGE           STATUS         KEEP
+ 1  qday-legacy-b:443      Settlement backend (RHEL 9)  X25519MLKEM768 (4588)  POST-QUANTUM   25 y
+ 2  qday-legacy-a (client) Payment gateway (RHEL 9)     offers ML-KEM          POST-QUANTUM   25 y
+ 3  sno-a:443              Payments API (OpenShift)     X25519MLKEM768 (4588)  POST-QUANTUM   10 y
+ 4  qday-modern-a:443      Customer portal (RHEL 10)    X25519MLKEM768 (4588)  POST-QUANTUM   7 y
+ 5  qday-legacy-b:80       httpd                        -                      NOT TLS        -
+ 6  qday-modern-a:80       httpd                        -                      NOT TLS        -
+----
+
+The same scanner made the same offer. The servers' answers changed, because their crypto policy
+did: same certificates, same application, same ports.
+
+== OpenShift was already there
+
+Launch *Setup — route check (hybrid)* (filter by the label *Q-Day setup* to find it). From a RHEL
+10.2 host, it makes one call to the bank's settlement service behind the OpenShift route and
+decodes the handshake:
+
+[source,text]
+----
+ServerHello selected X25519MLKEM768 (4588)
+----
+
+OpenShift 4.22's ingress selects hybrid key exchange with nothing configured on the cluster.
+
+== Data already taken stays exposed
+
+If you froze an archive in step 3, look at it on the tap:
+
+[source,bash,role=execute]
+----
+ls -lh /var/lib/qday-archive/
+tshark -r /var/lib/qday-archive/harvest-before-*.pcap -Y 'tls.handshake.type == 2' -T fields -e tls.handshake.extensions_key_share_group | sort | uniq -c
+----
+
+Still `29`. The fix protects traffic from now on; what was recorded before it stays harvestable.
+That is why the time to move is before a quantum computer exists, not after.

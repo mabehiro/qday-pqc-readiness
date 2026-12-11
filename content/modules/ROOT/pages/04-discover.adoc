@@ -1,0 +1,51 @@
+= 4. Discover
+
+In AAP, launch *Discover — post-quantum exposure* (the rocket icon). Its one question shows dots:
+it is the cluster's API address, kept off screen. Launch it as it is.
+
+The job probes every host, the bank's route and the OpenShift API from `qday-modern-a`, and ends
+with a ranked table. The scanner is a stock RHEL 10.2 host, so what it reports is what a current
+RHEL client negotiates.
+
+== Read the report
+
+The table is at the end of the job output. An example from this lab:
+
+[source,text]
+----
+Q-Day Bank (fictional) - post-quantum exposure, 2026-12-11 16:18 UTC
+
+Scanner qday-modern-a (OpenSSL 3.5.10) offers X25519MLKEM768 to every server
+
+ #  ENDPOINT               SERVICE                      KEY EXCHANGE           STATUS         KEEP
+ 1  qday-legacy-b:443      Settlement backend (RHEL 9)  x25519 (29)            HARVESTABLE    25 y
+ 2  qday-legacy-a (client) Payment gateway (RHEL 9)     classical only         HARVESTABLE    25 y
+ 3  sno-a:443              Payments API (OpenShift)     X25519MLKEM768 (4588)  POST-QUANTUM   10 y
+ 4  qday-modern-a:443      Customer portal (RHEL 10)    X25519MLKEM768 (4588)  POST-QUANTUM   7 y
+ 5  sno-a:6443             Cluster API (OpenShift)      X25519MLKEM768 (4588)  POST-QUANTUM   5 y
+ 6  qday-legacy-b:80       httpd                        -                      NOT TLS        -
+ 7  qday-modern-a:80       httpd                        -                      NOT TLS        -
+----
+
+Read it column by column:
+
+* *KEY EXCHANGE* is evidence, not a setting. For a server, it is the group its ServerHello chose
+  when the scanner offered `X25519MLKEM768`: `29` is x25519 (classical), `4588` is X25519MLKEM768
+  (hybrid post-quantum). For a client, it is the Groups line of its crypto policy.
+* *STATUS* follows from it: *HARVESTABLE* means a classical key exchange today, so a recording made
+  now stays readable to whoever holds it once a cryptographically relevant quantum computer exists.
+  *POST-QUANTUM* means the hybrid group was negotiated. *NOT TLS* is a plain-HTTP listener, out of
+  scope.
+* *KEEP* is how long that data must stay secret. It is an input (`qday_data_profile`), not a
+  measurement. The table ranks HARVESTABLE first, longest secret first.
+
+What it says:
+
+* Rows 1 and 2: the payment flow between `qday-legacy-a` and `qday-legacy-b`, on RHEL 9.8 with
+  the `DEFAULT` crypto policy, settles on x25519. That data must stay secret for 25 years, so it
+  is the first thing to fix, and it is the traffic the tap has been recording.
+* Rows 3 to 5: RHEL 10.2, the OpenShift 4.22 ingress and the OpenShift API already negotiate
+  `4588` with nothing changed. A current client and a current server agree on post-quantum by default.
+* The scanner offered the same hybrid group to every server. The difference is in the servers'
+  answers, which is what makes the result falsifiable: step 3's decode shows the same `29` on the
+  wire.

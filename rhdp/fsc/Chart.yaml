@@ -1,0 +1,9 @@
+apiVersion: v2
+name: qday
+description: >-
+  Q-Day post-quantum readiness lab on an RHDP Field Sourced Content order (OpenShift 4.22, AAP,
+  Open Environment on AWS). One Job runs rhdp/setup.sh all: four RHEL hosts and a traffic mirror
+  in the AWS account, the AAP project, inventory and templates, and the bank app.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

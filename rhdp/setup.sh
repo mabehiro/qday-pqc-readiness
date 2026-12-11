@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Set up the Q-Day lab on an RHDP "Ansible Product Demos" order. Run it ON THE ORDER'S BASTION, from
-# a clone of this repo; oc is already logged in there. Stages run in this order, and each is safe to
-# run again:
+# Set up the Q-Day lab on an RHDP order (OpenShift 4.22 + AAP + an AWS account). Run it from a clone
+# of this repo wherever oc is logged in to the cluster: a laptop (KC=kubeconfig), the order's bastion,
+# or a pod on the cluster (rhdp/fsc-run.sh, the Field Sourced Content Job). Stages run in this order,
+# and each is safe to run again:
 #
 #   bash rhdp/setup.sh aws-cli     # install the AWS CLI in ~/.local (no sudo)
-#   bash rhdp/setup.sh aws-login   # store the sandbox keys from the RHDP order page
+#   bash rhdp/setup.sh aws-login   # store the sandbox keys from the RHDP order page (prompts), or from
+#                                  # AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_REGION when set
 #   bash rhdp/setup.sh vms         # the 4 RHEL hosts and the tap mirror (or refresh their IPs);
 #                                  # lets this machine's current IP SSH to them
 #   bash rhdp/setup.sh aap         # the order's AAP: project, SSH credential, inventory, setup and demo templates
@@ -77,6 +79,16 @@ stage_aws-login() {
   if aws sts get-caller-identity --profile "$PROFILE" >/dev/null 2>&1; then
     echo "profile '$PROFILE' works (region $(aws configure get region --profile "$PROFILE"))"; return 0
   fi
+  if [[ -n "${AWS_ACCESS_KEY_ID:-}" && -n "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
+    # Unattended (the FSC Job): write the profile from the environment. The CLI prefers --profile
+    # over these variables, so every later call goes through the profile, as on a laptop.
+    aws configure set aws_access_key_id "$AWS_ACCESS_KEY_ID" --profile "$PROFILE"
+    aws configure set aws_secret_access_key "$AWS_SECRET_ACCESS_KEY" --profile "$PROFILE"
+    aws configure set region "$REGION" --profile "$PROFILE"
+    aws sts get-caller-identity --profile "$PROFILE" >/dev/null 2>&1 || die "the AWS keys in the environment don't work"
+    echo "profile '$PROFILE' written from the environment (region $REGION)"; return 0
+  fi
+  [[ -t 0 ]] || die "no working profile '$PROFILE', no AWS_ACCESS_KEY_ID in the environment, and no terminal to ask"
   echo "Enter the AWS sandbox credentials from your RHDP order page."
   echo "Region: the sandbox's region from the same page (us-east-2 if it names none)."
   aws configure --profile "$PROFILE"
@@ -85,20 +97,7 @@ stage_aws-login() {
 }
 
 # ---------------------------------------------------------------- vms
-# This machine SSHes to the hosts too (live-wireshark.sh's second hop, to qday-tap). After a
-# stop/start its public IP can be a new one, so allow the current one on tcp/22 if it isn't yet.
-allow_this_machine() {
-  local ip sg allowed
-  ip=$(curl -s --max-time 5 https://checkip.amazonaws.com | tr -d '[:space:]' || true)
-  [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { echo "could not learn this machine's public IP: tcp/22 not checked"; return 0; }
-  sg=$(aws ec2 describe-security-groups "${A[@]}" "${F[@]}" --query 'SecurityGroups[0].GroupId' --output text)
-  allowed=$(aws ec2 describe-security-groups "${A[@]}" --group-ids "$sg" \
-    --query 'SecurityGroups[0].IpPermissions[?FromPort==`22`].IpRanges[].CidrIp' --output text)
-  if grep -qwF "$ip/32" <<<"$allowed"; then echo "this machine already allowed on tcp/22"; return 0; fi
-  aws ec2 authorize-security-group-ingress "${A[@]}" --group-id "$sg" \
-    --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$ip/32,Description=qday-bastion}]" >/dev/null || return 1
-  echo "added tcp/22 from this machine's public IP"
-}
+# allow_this_machine (lib.sh): this machine SSHes to the hosts too (live-wireshark.sh).
 
 stage_vms() {
   need_aws
@@ -242,11 +241,12 @@ demo_templates() {  # ORGANIZATION INVENTORY PROJECT CREDENTIAL
 cluster_ips() {  # sets api_ip and ing_ip: what the cluster's real API and *.apps names resolve to
   local api_host domain
   need_oc
-  api_host=$(ocq whoami --show-server | sed -E 's#https?://([^:/]+).*#\1#')
+  # The API's public name, from the cluster itself: in a pod, oc talks to the in-cluster service
+  # address instead, which the RHEL hosts can't reach.
+  api_host=$(ocq get infrastructure cluster -o jsonpath='{.status.apiServerURL}' | sed -E 's#https?://([^:/]+).*#\1#')
   domain=$(ocq get ingresses.config cluster -o jsonpath='{.spec.domain}')
-  # getent, not dig: the order's bastion ships a dig that fails to load against its OpenSSL
-  api_ip=$(getent ahostsv4 "$api_host" | awk 'NR == 1 {print $1}')
-  ing_ip=$(getent ahostsv4 "qday-probe.$domain" | awk 'NR == 1 {print $1}')
+  api_ip=$(resolve4_public "$api_host")
+  ing_ip=$(resolve4_public "qday-probe.$domain")
   [[ -n "$api_ip" && -n "$ing_ip" ]] || die "could not resolve the cluster's API or ingress IP"
 }
 

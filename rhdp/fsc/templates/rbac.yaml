@@ -1,0 +1,30 @@
+# setup.sh creates the qbank project and route, reads the AAP admin secret and route, execs into the
+# AAP controller pod (the SSH reach test) and reads the cluster's infrastructure and ingress config.
+# That spans namespaces and cluster-scoped objects, so the Job runs as cluster-admin, as the Argo CD
+# controller that syncs this chart does.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: qday-setup
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "qday.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: qday-setup-{{ .Values.namespace }}
+  labels:
+    {{- include "qday.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: qday-setup
+    namespace: {{ .Values.namespace }}

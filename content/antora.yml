@@ -1,0 +1,12 @@
+name: modules
+title: Q-Day
+version: ~
+nav:
+  - modules/ROOT/nav.adoc
+
+asciidoc:
+  attributes:
+    experimental: true
+    page-pagination: true
+    # The repository learners clone for the optional laptop steps (page 7).
+    repo_url: https://github.com/mabehiro/qday-pqc-readiness.git

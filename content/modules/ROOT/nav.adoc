@@ -1,0 +1,8 @@
+* xref:index.adoc[Q-Day: what this lab shows]
+* xref:01-start.adoc[1. Start the lab]
+* xref:02-aap.adoc[2. Into AAP]
+* xref:03-harvest.adoc[3. Harvest: record the bank's traffic]
+* xref:04-discover.adoc[4. Discover]
+* xref:05-remediate.adoc[5. Remediate]
+* xref:06-prove.adoc[6. Prove it]
+* xref:07-reset.adoc[7. Reset, live view, stop/start]

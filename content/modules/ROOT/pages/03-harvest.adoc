@@ -1,0 +1,70 @@
+= 3. Harvest: record the bank's traffic
+
+`qday-tap` receives a copy of the bank server's traffic. This is the attacker's view: it records,
+it cannot decrypt.
+
+== Log in to the tap
+
+The lab's SSH key and the tap's address are in the cluster. In the terminal:
+
+[source,bash,role=execute]
+----
+oc extract secret/qday-state -n qday --keys=qday-rhdp.pem --to=- > ~/.qday.pem && chmod 600 ~/.qday.pem
+TAP=$(oc extract secret/qday-state -n qday --keys=inventory.yml --to=- | sed -nE 's/.*qday-tap: \{ ansible_host: ([0-9.]+).*/\1/p')
+ssh -i ~/.qday.pem -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=60 ec2-user@$TAP
+----
+
+Then become root (`tcpdump` writes its capture files from a root shell):
+
+[source,bash,role=execute]
+----
+sudo -i
+----
+
+== Record
+
+The mirrored traffic arrives on the interface `qday-mirror`. Record the bank's connections for about
+30 seconds, then press `Ctrl+C`:
+
+[source,bash,role=execute]
+----
+rm -f /tmp/harvest.pcap
+tcpdump -i qday-mirror -nn -v -U -w /tmp/harvest.pcap "tcp port 443 and host qday-legacy-a and host qday-legacy-b"
+----
+
+The packet counter climbs: a payment every ~5 seconds.
+
+== Decode the handshakes
+
+What the client offered, then what the server chose:
+
+[source,bash,role=execute]
+----
+tshark -r /tmp/harvest.pcap -Y 'tls.handshake.type == 1' -T fields -e tls.handshake.extensions_supported_group | sort | uniq -c
+tshark -r /tmp/harvest.pcap -Y 'tls.handshake.type == 2' -T fields -e tls.handshake.extensions_key_share_group | sort | uniq -c
+----
+
+* The client offers only classical groups (`0x001d` = x25519, and others), and no `0x11ec`.
+* Every ServerHello selected `29`: *x25519, classical*.
+
+This traffic is protected today, and harvestable: recorded now, it can be decrypted once a
+quantum computer can break x25519.
+
+== Optional: freeze a "before" archive
+
+To show at the end that data already taken stays exposed, freeze a few minutes of this traffic now,
+before anything is fixed:
+
+IMPORTANT: This runs for *3 minutes* and the terminal looks paused the whole time: after
+`listening on qday-mirror` nothing prints. *Wait.* Ctrl-C stops it, and then nothing is kept. After
+3 minutes it decodes the capture and ends with `FROZEN:` and the archive's path.
+
+[source,bash,role=execute]
+----
+bash /tmp/b9-capture.sh 3 qday-mirror
+----
+
+It refuses to run twice, and refuses to keep an archive that holds a post-quantum handshake. It is
+never re-recorded after the fix: that would be staging.
+
+Leave this terminal on the tap.

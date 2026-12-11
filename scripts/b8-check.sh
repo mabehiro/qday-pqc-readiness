@@ -65,4 +65,4 @@ elif echo "$SH" | grep -qE '^(29|0x001d)$'; then
 else
   echo "ServerHello selected '$SH'. Policy here: $POLICY"
 fi
-echo "Copy $OUT/ back to the repo."
+echo "The capture and its decode are in $OUT/ on this host."

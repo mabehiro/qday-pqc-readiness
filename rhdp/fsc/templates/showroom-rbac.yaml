@@ -1,0 +1,61 @@
+{{- /*
+The Showroom terminal's ServiceAccount: edit in the qday namespace, and read access to the AAP admin
+password Secret and route, which is all the guide's oc commands need. Skipped when no guid or
+showroom.namespace is given (local helm template).
+*/ -}}
+{{- $ns := .Values.showroom.namespace | default (and .Values.guid (printf "showroom-%s" .Values.guid)) -}}
+{{- if $ns }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: qday-showroom
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "qday.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: edit
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.showroom.serviceAccount }}
+    namespace: {{ $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: qday-showroom
+  namespace: {{ .Values.showroom.aapNamespace }}
+  labels:
+    {{- include "qday.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ .Values.showroom.aapAdminSecret }}]
+    verbs: [get]
+  - apiGroups: [route.openshift.io]
+    resources: [routes]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: qday-showroom
+  namespace: {{ .Values.showroom.aapNamespace }}
+  labels:
+    {{- include "qday.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: qday-showroom
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.showroom.serviceAccount }}
+    namespace: {{ $ns }}
+{{- end }}

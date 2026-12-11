@@ -1,0 +1,51 @@
+= 1. Start the lab
+
+When the order started, a Job in the namespace `qday` began building the lab: four RHEL hosts and a
+traffic mirror in your AWS account, the bank on OpenShift, and the Ansible objects in AAP. It needs
+the AWS keys of your environment first.
+
+== Give the lab your AWS keys
+
+In the terminal on the right, check whether the Job is waiting for them:
+
+[source,bash,role=execute]
+----
+oc -n qday logs job/qday-setup | tail -3
+----
+
+If the last line says `waiting for the AWS keys`, copy the *AWS access key ID* and *secret access
+key* from your RHDP order page, and put them in place of the two values below:
+
+[source,bash]
+----
+oc -n qday create secret generic qday-aws \
+  --from-literal=accessKeyId=<access key ID> \
+  --from-literal=secretAccessKey=<secret access key>
+----
+
+The RHEL hosts are built in the cluster's own AWS region. To use another one, add
+`--from-literal=region=<region>`.
+
+If the log already shows `AWS keys found`, skip this: the keys came with the order.
+
+== Watch it build
+
+[source,bash,role=execute]
+----
+oc -n qday logs -f job/qday-setup
+----
+
+It takes about 10 minutes. It is ready when the log ends with:
+
+[source,text]
+----
+ready: hosts on their 'before' policy; tap sees the bank (classical); ingress selects X25519MLKEM768
+setup: all done
+... fsc-run: done: the lab is ready
+----
+
+Press `Ctrl+C` to stop following the log. That last check already says what the lab will show: the
+bank's RHEL 9.8 servers talk classical, and OpenShift's ingress talks hybrid post-quantum.
+
+If the log ends in `ERROR`, the line above it says which stage failed. Every stage is safe to
+repeat: delete the Job and let Argo CD start it again from the *field-content* Application.

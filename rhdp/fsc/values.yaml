@@ -1,0 +1,49 @@
+# Values for the Q-Day Field Sourced Content chart. RHDP's ocp4_workload_field_content role passes
+# deployer.*, gitops.*, guid, aap.*, openshift.* and more; this chart reads only what is listed here.
+
+namespace: qday
+
+# The repo the Job clones and runs. Empty url = the repo this chart was synced from (gitops.repoURL),
+# at gitops.revision; set them to test another branch.
+repo:
+  url: ""
+  revision: ""
+  # A private repo (before the public export): the Job waits for this Secret in its namespace, key
+  # "token" (a read-only GitHub token), clones with it and gives it to AAP for the project sync.
+  # A public repo clones at once and never needs it.
+  tokenSecret: qday-github-token
+
+# AWS keys of the Open Environment account. When RHDP passes them, the chart creates the Secret
+# qday-aws; when not, the guide's first step creates it and the Job waits for it.
+aws:
+  accessKeyId: ""
+  secretAccessKey: ""
+  region: ""
+
+# A RHEL image with bash, oc, jq, curl, git, openssl and unzip or python3. The cluster's own "tools"
+# image (from the release payload, in the internal registry) has them, with no pull secret needed.
+image: image-registry.openshift-image-registry.svc:5000/openshift/tools:latest
+
+job:
+  backoffLimit: 1
+  # The Job waits for qday-aws up to this long, then fails.
+  awsWaitSeconds: 86400
+
+# The Showroom terminal runs as this ServiceAccount. The chart lets it run the guide's commands:
+# edit in the qday namespace (Job logs, the qday-aws Secret, qday-state), and read the AAP admin
+# password Secret and route. Empty namespace = showroom-<guid>, the name RHDP gives it (RHDP's guid
+# value already carries the user suffix, e.g. "abcde-1").
+showroom:
+  namespace: ""
+  serviceAccount: showroom
+  aapNamespace: aap
+  aapAdminSecret: aap-admin-password
+
+# Filled in by RHDP (listed so `helm template` works locally).
+guid: ""
+gitops:
+  repoURL: ""
+  revision: ""
+deployer:
+  domain: ""
+  apiUrl: ""

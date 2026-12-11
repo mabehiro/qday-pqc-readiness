@@ -15,7 +15,7 @@ itself: the four demo templates `setup.sh` made in AAP, the tap, and the order t
 
 ## 1. Into AAP
 
-On the bastion:
+In the shell where `setup.sh` ran:
 
 ```bash
 echo "https://$(oc get route -n aap aap -o jsonpath='{.spec.host}')"
@@ -62,7 +62,7 @@ appears on screen.
 
 The tap receives a copy of `qday-legacy-b`'s traffic. `setup.sh tap` unwrapped it onto the
 interface **`qday-mirror`**: capture there, never on `any`. Only a named interface goes
-promiscuous, and the mirrored packets are addressed to other hosts. From the bastion:
+promiscuous, and the mirrored packets are addressed to other hosts. From the shell where `setup.sh` ran:
 
 ```bash
 ssh -i ~/.qday-rhdp/qday-rhdp.pem ec2-user@$(sed -nE 's/.*qday-tap: \{ ansible_host: ([0-9.]+).*/\1/p' ~/.qday-rhdp/inventory.yml)
@@ -115,12 +115,20 @@ Keep both job outputs as they are; they are the before/after proof.
 ## Optional: watch it live in Wireshark on your Mac
 
 `rhdp/live-wireshark.sh` runs **on your Mac** (with Wireshark installed). It streams the tap's
-capture through the bastion into Wireshark: nothing is stored or installed on the tap. Use the
-bastion login and port from the RHDP order page:
+capture into Wireshark: nothing is stored or installed on the tap.
+
+If `setup.sh` ran on this Mac, go straight to the tap (same `QDAY_STATE` as for `setup.sh`):
 
 ```bash
-bash rhdp/live-wireshark.sh lab-user@<bastion-host> <port> --test   # 15 s: "OK: … bytes" if the path works
-bash rhdp/live-wireshark.sh lab-user@<bastion-host> <port>          # Wireshark, live
+bash rhdp/live-wireshark.sh --test   # 15 s: "OK: … bytes" if the path works
+bash rhdp/live-wireshark.sh          # Wireshark, live
+```
+
+If `setup.sh` ran on the order's bastion, go through it, with the login and port from the order page:
+
+```bash
+bash rhdp/live-wireshark.sh lab-user@<bastion-host> <port> --test
+bash rhdp/live-wireshark.sh lab-user@<bastion-host> <port>
 ```
 
 Wireshark opens showing ServerHellos only, with its usual columns (Source, Destination, Protocol)
@@ -146,5 +154,5 @@ are visibly bigger: about 1.6 KB with the ML-KEM key share, against 583 bytes cl
 
 ## After a stop/start
 
-`bash rhdp/setup.sh refresh` on the bastion. The demo templates you added keep working: they use
+`bash rhdp/setup.sh refresh` where `setup.sh` ran (on an FSC order: Sync in Argo CD). The demo templates you added keep working: they use
 the same inventory, which `refresh` updates.

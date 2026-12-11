@@ -1,0 +1,37 @@
+= 2. Into AAP
+
+All changes to the hosts in this lab are Ansible jobs in the order's Ansible Automation Platform.
+
+Get its address and the `admin` password (they are on your order page too):
+
+[source,bash,role=execute]
+----
+echo "https://$(oc get route -n aap aap -o jsonpath='{.spec.host}')"
+oc get secret -n aap aap-admin-password -o jsonpath='{.data.password}' | base64 -d; echo
+----
+
+Open the address in a new browser tab and log in as `admin`.
+
+The lab made a project *Q-Day PQC demo*, an inventory *Q-Day fleet*, a credential *Q-Day lab SSH*,
+setup templates, and four demo templates. Show only the four:
+
+. *Automation Execution → Templates*.
+. In the filter bar, switch the first drop-down from *Search* to *Labels*.
+. Tick *Q-Day demo*.
+
+image::templates-q-day-demo.png[Templates filtered by the Q-Day demo label: Check, Discover, Remediate and Revert]
+
+[cols="1,3",options="header"]
+|===
+|Template |What it does
+|*Discover — post-quantum exposure*
+|Probes every host, and OpenShift's ingress and API, for the key exchange it negotiates; ranks what is harvestable.
+|*Remediate — legacy tier to DEFAULT:PQ*
+|Moves the RHEL 9.8 hosts to the `DEFAULT:PQ` crypto policy and restarts httpd.
+|*Check — crypto policy*
+|Asserts every host's policy matches the state you pick: `before` or `after`.
+|*Revert — legacy tier to DEFAULT (rehearsal)*
+|Puts the RHEL 9.8 hosts back on `DEFAULT`, to run the lab again.
+|===
+
+Keep the AAP tab open; the next step is on the tap.

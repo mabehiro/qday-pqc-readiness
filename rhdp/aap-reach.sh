@@ -15,7 +15,7 @@ set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 
 MODE="${1:-check}"
-NS="${NS:-aap}"
+NS="${AAP_NS:-aap}"   # AAP_NS, the same override aap-lib.sh reads; not NS, a name shells often export
 need_oc
 need_aws
 [[ -f "$INV" ]] || die "no $INV: run aws-up.sh or inventory-refresh.sh"
@@ -54,20 +54,41 @@ printf '\n===== from the AAP pod =====\n'
 R=$(probe); echo "$R"
 EGRESS=$(sed -n 's/^egress_ip=\([0-9.]*\)$/\1/p' <<<"$R")
 
+# When the cluster itself runs in this AWS account (a Field Sourced Content order on AWS), its pods
+# leave through one NAT gateway per zone, and an AAP job pod can land in any zone: allow every NAT
+# gateway's public IP, not just the one the probe happened to see. Elsewhere this finds nothing.
+cluster_nat_ips() {
+  local infra vpcs
+  infra=$(ocq get infrastructure cluster -o jsonpath='{.status.infrastructureName}' 2>/dev/null)
+  [[ -n "$infra" ]] || return 0
+  vpcs=$(aws ec2 describe-vpcs "${A[@]}" --filters "Name=tag-key,Values=kubernetes.io/cluster/$infra" \
+    --query 'Vpcs[].VpcId' --output text 2>/dev/null)
+  [[ -n "$vpcs" && "$vpcs" != None ]] || return 0
+  aws ec2 describe-nat-gateways "${A[@]}" --filter "Name=vpc-id,Values=$(tr '\t ' ',,' <<<"$vpcs")" "Name=state,Values=available" \
+    --query 'NatGateways[].NatGatewayAddresses[].PublicIp' --output text 2>/dev/null
+}
+
 printf '\n===== security group =====\n'
 SG=$(aws ec2 describe-security-groups "${A[@]}" "${F[@]}" --query 'SecurityGroups[0].GroupId' --output text)
 ALLOWED=$(aws ec2 describe-security-groups "${A[@]}" --group-ids "$SG" \
   --query 'SecurityGroups[0].IpPermissions[?FromPort==`22`].IpRanges[].CidrIp' --output text)
-[[ -n "$EGRESS" ]] || die "could not learn the cluster's egress IP from the pod; nothing changed"
-if grep -qw "$EGRESS/32" <<<"$ALLOWED"; then
-  echo "egress IP already allowed on tcp/22"
+NATS=$(cluster_nat_ips)
+[[ -n "$NATS" ]] && echo "cluster runs in this account: $(wc -w <<<"$NATS" | tr -d " ") NAT gateway IP(s) to allow as well"
+WANT=$(printf '%s\n' $EGRESS $NATS | sort -u)
+[[ -n "$WANT" ]] || die "could not learn the cluster's egress IP from the pod; nothing changed"
+MISSING=""
+for ip in $WANT; do grep -qw "$ip/32" <<<"$ALLOWED" || MISSING="$MISSING $ip"; done
+if [[ -z "$MISSING" ]]; then
+  echo "every cluster egress IP already allowed on tcp/22"
   exit 0
 fi
-echo "egress IP NOT allowed on tcp/22 (aws-up.sh allows only your laptop)"
-[[ "$MODE" == allow ]] || { echo "check only: run with 'allow' to add it"; exit 0; }
+echo "$(wc -w <<<"$MISSING" | tr -d " ") cluster egress IP(s) NOT allowed on tcp/22 (aws-up.sh allows only your laptop)"
+[[ "$MODE" == allow ]] || { echo "check only: run with 'allow' to add them"; exit 0; }
 
-aws ec2 authorize-security-group-ingress "${A[@]}" --group-id "$SG" \
-  --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$EGRESS/32,Description=qday-cluster-egress}]" >/dev/null
-echo "added tcp/22 from the cluster egress IP"
+for ip in $MISSING; do
+  aws ec2 authorize-security-group-ingress "${A[@]}" --group-id "$SG" \
+    --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$ip/32,Description=qday-cluster-egress}]" >/dev/null
+done
+echo "added tcp/22 from $(wc -w <<<"$MISSING" | tr -d " ") cluster egress IP(s)"
 printf '\n===== test again from the AAP pod =====\n'
 probe

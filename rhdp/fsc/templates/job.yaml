@@ -1,0 +1,70 @@
+{{- if not (include "qday.repoURL" .) }}
+{{- fail "no repo: set repo.url, or let RHDP pass gitops.repoURL" }}
+{{- end }}
+# Runs rhdp/fsc-run.sh from a fresh clone: it waits for the Secret qday-aws, then runs setup.sh all.
+# A plain resource in the last wave, not a Sync hook: Argo CD holds a sync open until its hooks end,
+# and this Job may wait a day for the keys, so as a hook it blocked every later sync. Force+Replace
+# deletes and recreates it on each sync (a Job's spec can't be patched), so every sync runs it again;
+# the stages are safe to repeat. Kept after it ends, so its log stays readable.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qday-setup
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "qday.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: Force=true,Replace=true
+spec:
+  backoffLimit: {{ .Values.job.backoffLimit }}
+  template:
+    metadata:
+      labels:
+        {{- include "qday.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: qday-setup
+      restartPolicy: Never
+      containers:
+        - name: setup
+          image: {{ .Values.image | quote }}
+          env:
+            - name: HOME
+              value: /work/home
+            - name: POD_NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - name: REPO_URL
+              value: {{ include "qday.repoURL" . | quote }}
+            - name: REPO_REVISION
+              value: {{ include "qday.revision" . | quote }}
+            - name: QDAY_AWS_WAIT_S
+              value: {{ .Values.job.awsWaitSeconds | quote }}
+            - name: TOKEN_SECRET
+              value: {{ .Values.repo.tokenSecret | quote }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              mkdir -p "$HOME"
+              # A public repo clones at once. A private one (tests before the public export) waits for
+              # a read-only token in the Secret $TOKEN_SECRET (key: token) in this namespace.
+              n=0
+              until {
+                GIT_TOKEN=$(oc get secret "$TOKEN_SECRET" -o jsonpath='{.data.token}' 2>/dev/null | base64 -d || true)
+                url="$REPO_URL"; [[ -n "$GIT_TOKEN" ]] && url="https://git:${GIT_TOKEN}@${REPO_URL#https://}"
+                git clone --quiet --depth 1 --branch "$REPO_REVISION" "$url" /work/repo 2>/dev/null
+              }; do
+                (( n % 20 == 0 )) && echo "can't clone $REPO_URL @ $REPO_REVISION: if it is private, create Secret $TOKEN_SECRET (key: token) in this namespace"
+                rm -rf /work/repo; sleep 15; n=$((n + 1))
+              done
+              export GIT_TOKEN
+              cd /work/repo
+              exec bash rhdp/fsc-run.sh
+          volumeMounts:
+            - { name: work, mountPath: /work }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+      volumes:
+        - name: work
+          emptyDir: {}

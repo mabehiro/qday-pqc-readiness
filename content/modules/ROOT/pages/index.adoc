@@ -1,0 +1,39 @@
+= Q-Day: post-quantum readiness across the hybrid fleet
+:navtitle: Q-Day: what this lab shows
+
+A fictional bank sends payments between two RHEL 9.8 servers over TLS. Someone on the path is
+recording that traffic today, to decrypt it once a quantum computer can: *harvest now, decrypt
+later*. In this lab you find the connections that are exposed, fix them with one Ansible job, and
+prove the fix on the wire.
+
+== Three rules this lab keeps
+
+. *The scope is key exchange, not signatures.* Hybrid ML-KEM key exchange (`X25519MLKEM768`) is what
+  RHEL and OpenShift negotiate today, and it is what protects recorded traffic. Post-quantum
+  certificates are not broadly issued; the certificates here are classical, on purpose.
+. *Nothing is decrypted.* No cryptographically relevant quantum computer exists. The lab shows
+  traffic archived and waiting, never a "break".
+. *Every claim is shown on the wire.* The proof is the TLS handshake decoded from a capture, not a
+  job's output or a slide.
+
+== What is in the lab
+
+[source,text]
+----
+            Ansible Automation Platform (on OpenShift)
+              │  Discover · Remediate · Check · Revert
+              ▼
+  qday-legacy-a ──── TLS, every ~5 s ────► qday-legacy-b        RHEL 9.8, crypto policy DEFAULT
+  (bank client)                            (bank server, httpd)
+                                               │ copy of its traffic (VPC Traffic Mirroring)
+                                               ▼
+  qday-modern-a  RHEL 10.2, the scanner     qday-tap   RHEL 10.2, records and decodes
+
+  OpenShift 4.22 ingress ── the bank's settlement service, route qbank.apps.sno-a.qday.lab
+----
+
+* *RHEL 9.8* on the `DEFAULT` crypto policy negotiates classical `x25519` (group `29`): harvestable.
+* *RHEL 10.2* and *OpenShift 4.22* negotiate `X25519MLKEM768` (group `4588`) out of the box.
+* The fix for the 9.8 tier is one crypto-policy change, `DEFAULT:PQ`, rolled out by Ansible.
+
+The lab builds itself when the order starts. xref:01-start.adoc[Start here].
