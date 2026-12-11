@@ -19,12 +19,15 @@ key* from your RHDP order page, and put them in place of the two values below:
 [source,bash]
 ----
 oc -n qday create secret generic qday-aws \
-  --from-literal=accessKeyId=<access key ID> \
-  --from-literal=secretAccessKey=<secret access key>
+  --from-literal=accessKeyId='<access key ID>' \
+  --from-literal=secretAccessKey='<secret access key>'
 ----
 
+Replace each `<...>` with the key itself, inside the single quotes, so the shell passes it as
+typed.
+
 The RHEL hosts are built in the cluster's own AWS region. To use another one, add
-`--from-literal=region=<region>`.
+`--from-literal=region=<region>`, for example `--from-literal=region=us-west-2`.
 
 If the log already shows `AWS keys found`, skip this: the keys came with the order.
 

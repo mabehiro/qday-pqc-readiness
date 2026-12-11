@@ -20,7 +20,14 @@ TAP=$(oc extract secret/qday-state -n qday --keys=inventory.yml --to=- | sed -nE
 ssh -i ~/.qday.pem -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=60 ec2-user@$TAP
 ----
 
-then `sudo -i`. Now record:
+Then become root again:
+
+[source,bash,role=execute]
+----
+sudo -i
+----
+
+Now record:
 
 [source,bash,role=execute]
 ----
